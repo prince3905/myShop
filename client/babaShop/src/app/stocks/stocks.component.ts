@@ -10,6 +10,7 @@ import { PurchaseService } from "app/shared/services/purchase.service";
 import { firstValueFrom, Subscription } from "rxjs";
 import { MatDialog } from "@angular/material/dialog";
 import { StockReorderPreviewDialogComponent } from "./stock-reorder-preview-dialog.component";
+import { StockPassbookDialogComponent } from "./stock-passbook-dialog.component";
 import { ConfirmDialogComponent } from "app/shared/components/confirm-dialog/confirm-dialog.component";
 import { ShopService } from "app/shared/services/shop.service";
 
@@ -474,6 +475,7 @@ export class StocksComponent implements OnInit, OnDestroy {
           totalReserved: Number(res?.summary?.totalReserved || 0),
           totalDamaged: Number(res?.summary?.totalDamaged || 0),
           totalCostValue: Number(res?.summary?.totalCostValue || 0),
+          totalPendingFactoryQty: Number(res?.summary?.totalPendingFactoryQty || 0),
           lowStockCount: Number(res?.summary?.lowStockCount || 0),
           outOfStockCount: Number(res?.summary?.outOfStockCount || 0),
           damagedCount: Number(res?.summary?.damagedCount || 0),
@@ -980,6 +982,17 @@ export class StocksComponent implements OnInit, OnDestroy {
     this.bulkReorderSaving = false;
     this.snackBar.open(`Bulk reorder done. Success: ${success}, Failed: ${failed}`, "Close", {
       duration: 3600,
+    });
+  }
+
+  openPassbook(row: any): void {
+    this.dialog.open(StockPassbookDialogComponent, {
+      panelClass: "passbook-dialog-panel",
+      width: "96vw",
+      maxWidth: "960px",
+      maxHeight: "94vh",
+      data: { row },
+      autoFocus: false,
     });
   }
 

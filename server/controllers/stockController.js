@@ -7,6 +7,8 @@ const Product = require("../models/Product");
 const ProductModel = require("../models/ProductModel");
 const StockTransaction = require("../models/StockTransaction");
 const StockReconciliation = require("../models/StockReconciliation");
+const StaffDailyWork = require("../models/StaffDailyWork");
+const FactoryProduct = require("../models/FactoryProduct");
 const { applyStockTransaction } = require("../utils/stock.service");
 
 const isSuperAdminGlobal = (req) =>
@@ -206,6 +208,48 @@ exports.getStockReport = async (req, res) => {
       Stock.countDocuments(query),
     ]);
 
+    // Fetch pending/unpushed factory outputs for variations in the shop
+    let pendingFactoryMap = {};
+    try {
+      const matchStage = {
+        stockPushStatus: { $ne: "PUSHED" },
+        verificationStatus: { $ne: "REJECTED" },
+        unitsCompleted: { $gt: 0 },
+      };
+      if (!isSuperAdminGlobal(req) && req.shopId) {
+        matchStage.shop = new mongoose.Types.ObjectId(req.shopId);
+      }
+      const pendingWorks = await StaffDailyWork.aggregate([
+        { $match: matchStage },
+        {
+          $lookup: {
+            from: "factoryproducts",
+            localField: "factoryProduct",
+            foreignField: "_id",
+            as: "fp",
+          },
+        },
+        { $unwind: "$fp" },
+        {
+          $group: {
+            _id: "$fp.shopVariation",
+            pendingQty: {
+              $sum: {
+                $subtract: ["$unitsCompleted", { $ifNull: ["$pushedQty", 0] }],
+              },
+            },
+          },
+        },
+      ]);
+      (pendingWorks || []).forEach((item) => {
+        if (item._id) {
+          pendingFactoryMap[String(item._id)] = Math.max(0, Number(item.pendingQty || 0));
+        }
+      });
+    } catch (pendingErr) {
+      logger.error("Error computing pending factory pieces in getStockReport:", pendingErr);
+    }
+
     const rowsWithAvailable = rows.map((row) => {
       const qty = Number(row?.quantity || 0);
       const reserved = Number(row?.reservedQuantity || 0);
@@ -213,9 +257,11 @@ exports.getStockReport = async (req, res) => {
       const stockCost = Number(row?.lastPurchasePrice || 0);
       const variationCost = Number(row?.variation?.costPrice || 0);
       const effectiveCost = stockCost > 0 ? stockCost : variationCost;
+      const varId = String(row?.variation?._id || row?.variation || "");
       return {
         ...row,
         availableQuantity: Math.max(0, qty - reserved - damaged),
+        pendingFactoryQty: pendingFactoryMap[varId] || 0,
         lastPurchasePrice: effectiveCost,
         effectiveCostPrice: effectiveCost,
       };
@@ -290,6 +336,7 @@ exports.getStockReport = async (req, res) => {
         totalQuantity: Number(summary.totalQuantity || 0),
         totalReserved: Number(summary.totalReserved || 0),
         totalDamaged: Number(summary.totalDamaged || 0),
+        totalPendingFactoryQty: Object.values(pendingFactoryMap).reduce((a, b) => a + b, 0),
         lowStockCount: Number(summary.lowStockCount || 0),
         outOfStockCount: Number(summary.outOfStockCount || 0),
         damagedCount: Number(summary.damagedCount || 0),
@@ -313,7 +360,7 @@ exports.getTransactions = async (req, res) => {
   try {
     const { page = 1, limit = 20, variation, type, referenceType, search = "" } = req.query;
     const safePage = Math.max(1, Number(page || 1));
-    const safeLimit = Math.min(100, Math.max(1, Number(limit || 20)));
+    const safeLimit = Math.min(200, Math.max(1, Number(limit || 20)));
     const skip = (safePage - 1) * safeLimit;
 
     const query = isSuperAdminGlobal(req) ? {} : { shop: req.shopId };
@@ -331,9 +378,69 @@ exports.getTransactions = async (req, res) => {
         .populate("product", "name")
         .populate("model", "name")
         .populate("variation", "sku attributes")
-        .populate("createdBy", "email role"),
+        .populate("createdBy", "email role pFname pLname"),
       StockTransaction.countDocuments(query),
     ]);
+
+    let variationMeta = null;
+    if (variation && mongoose.Types.ObjectId.isValid(`${variation}`)) {
+      try {
+        const stockMatch = isSuperAdminGlobal(req) ? { variation } : { shop: req.shopId, variation };
+        const [stockDoc, pendingWorks] = await Promise.all([
+          Stock.findOne(stockMatch).lean(),
+          StaffDailyWork.aggregate([
+            {
+              $match: {
+                ...(isSuperAdminGlobal(req) ? {} : { shop: new mongoose.Types.ObjectId(req.shopId) }),
+                stockPushStatus: { $ne: "PUSHED" },
+                verificationStatus: { $ne: "REJECTED" },
+                unitsCompleted: { $gt: 0 },
+              },
+            },
+            {
+              $lookup: {
+                from: "factoryproducts",
+                localField: "factoryProduct",
+                foreignField: "_id",
+                as: "fp",
+              },
+            },
+            { $unwind: "$fp" },
+            {
+              $match: {
+                "fp.shopVariation": new mongoose.Types.ObjectId(`${variation}`),
+              },
+            },
+            {
+              $group: {
+                _id: null,
+                totalPending: {
+                  $sum: {
+                    $subtract: ["$unitsCompleted", { $ifNull: ["$pushedQty", 0] }],
+                  },
+                },
+              },
+            },
+          ]),
+        ]);
+
+        variationMeta = {
+          currentQuantity: Number(stockDoc?.quantity || 0),
+          reservedQuantity: Number(stockDoc?.reservedQuantity || 0),
+          damagedQuantity: Number(stockDoc?.damagedQuantity || 0),
+          availableQuantity: Math.max(
+            0,
+            Number(stockDoc?.quantity || 0) -
+              Number(stockDoc?.reservedQuantity || 0) -
+              Number(stockDoc?.damagedQuantity || 0)
+          ),
+          reorderLevel: Number(stockDoc?.reorderLevel || 0),
+          pendingFactoryQty: (pendingWorks[0] && Number(pendingWorks[0].totalPending || 0)) || 0,
+        };
+      } catch (metaErr) {
+        logger.error("Error retrieving variationMeta for stock transactions:", metaErr);
+      }
+    }
 
     return res.status(200).json({
       success: true,
@@ -341,12 +448,14 @@ exports.getTransactions = async (req, res) => {
       limit: safeLimit,
       total,
       data: items,
+      variationMeta,
     });
   } catch (error) {
+    logger.error("Error retrieving stock transactions:", error);
     return res.status(500).json({
       success: false,
       message: "Error retrieving stock transactions",
-      error: "Internal server error",
+      error: error.message || "Internal server error",
     });
   }
 };

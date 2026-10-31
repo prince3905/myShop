@@ -148,6 +148,14 @@
         <div class="value">{{ summary.totalDamaged }}</div>
       </div>
       <div
+        class="summary-card factory-pending-summary"
+        *ngIf="(summary.totalPendingFactoryQty || 0) > 0"
+        matTooltip="Factory में कुल बने हुए पीस, जिनका Verification / Approval अभी पेंडिंग है"
+        matTooltipPosition="above">
+        <div class="label">⏳ Factory Pending</div>
+        <div class="value" style="color: #d97706;">+{{ summary.totalPendingFactoryQty }}</div>
+      </div>
+      <div
         class="summary-card interactive-summary"
         [class.active-summary]="activeCardFilter === 'low_stock'"
         (click)="toggleCardFilter('low_stock')"
@@ -343,7 +351,7 @@
                 <th>Product</th>
                 <th>Model</th>
                 <th>SKU</th>
-                <th>Variant</th>
+                <th>Variant / Size</th>
                 <th>Qty</th>
                 <th>Reserved</th>
                 <th>Damaged</th>
@@ -352,23 +360,40 @@
                 <th *ngIf="canViewSensitivePricing">Cost</th>
                 <th *ngIf="canViewSensitivePricing">Value</th>
                 <th>Status</th>
-                <th *ngIf="canCreateReorderDraft || canAdjustStock">Actions</th>
+                <th>Actions</th>
               </tr>
             </thead>
             <tbody>
               <tr *ngFor="let row of rows">
-                <td>{{ row?.product?.name || '-' }}</td>
-                <td>{{ row?.model?.name || '-' }}</td>
-                <td>{{ row?.sku || row?.variation?.sku || '-' }}</td>
+                <td class="font-weight-bold">{{ row?.product?.name || '-' }}</td>
                 <td>
-                  {{ row?.variation?.attributes?.storage || '-' }}/
-                  {{ row?.variation?.attributes?.color || '-' }}/
-                  {{ row?.variation?.attributes?.size || '-' }}
+                  <span class="model-tag">{{ row?.model?.name || '-' }}</span>
                 </td>
-                <td>{{ row?.quantity || 0 }}</td>
+                <td class="sku-cell">{{ row?.sku || row?.variation?.sku || '-' }}</td>
+                <td>
+                  <div class="variant-pill-wrap">
+                    <span class="table-size-badge" *ngIf="row?.variation?.attributes?.size">
+                      {{ row?.variation?.attributes?.size }}
+                    </span>
+                    <span class="table-attr-text" *ngIf="row?.variation?.attributes?.color || row?.variation?.attributes?.storage">
+                      {{ row?.variation?.attributes?.color || '' }} {{ (row?.variation?.attributes?.storage && row?.variation?.attributes?.storage !== 'None') ? row?.variation?.attributes?.storage : '' }}
+                    </span>
+                    <span *ngIf="!row?.variation?.attributes?.size && !row?.variation?.attributes?.color && !row?.variation?.attributes?.storage">-</span>
+                  </div>
+                </td>
+                <td class="stock-qty-cell">
+                  <span class="main-stock-val">{{ row?.quantity || 0 }}</span>
+                  <div
+                    *ngIf="(row?.pendingFactoryQty || 0) > 0"
+                    class="pending-factory-badge"
+                    matTooltip="Factory में {{ row.pendingFactoryQty }} पीस बन चुके हैं, Approval / Push बाकी है">
+                    <mat-icon style="font-size: 11px; width: 11px; height: 11px;">hourglass_top</mat-icon>
+                    +{{ row.pendingFactoryQty }} Factory
+                  </div>
+                </td>
                 <td>{{ row?.reservedQuantity || 0 }}</td>
                 <td>{{ row?.damagedQuantity || 0 }}</td>
-                <td>{{ getAvailableQty(row) }}</td>
+                <td><strong>{{ getAvailableQty(row) }}</strong></td>
                 <td>{{ row?.reorderLevel || 0 }}</td>
                 <td *ngIf="canViewSensitivePricing">₹ {{ row?.lastPurchasePrice || 0 | number:'1.2-2' }}</td>
                 <td *ngIf="canViewSensitivePricing">₹ {{ getStockValue(row) | number:'1.2-2' }}</td>
@@ -377,8 +402,16 @@
                     {{ isLowStock(row) ? 'LOW' : 'OK' }}
                   </span>
                 </td>
-                <td *ngIf="canCreateReorderDraft || canAdjustStock">
+                <td>
                   <div style="display: flex; gap: 6px; align-items: center; flex-wrap: wrap;">
+                    <button
+                      mat-stroked-button
+                      (click)="openPassbook(row)"
+                      class="btn-passbook-action"
+                      matTooltip="इस आइटम का पूरा लेजर एवं पासबुक देखें (All IN/OUT timeline)">
+                      <mat-icon style="font-size: 15px; width: 15px; height: 15px; vertical-align: middle; margin-right: 2px;">menu_book</mat-icon>
+                      Passbook
+                    </button>
                     <button
                       mat-stroked-button
                       color="primary"
@@ -395,17 +428,16 @@
                       mat-stroked-button
                       *ngIf="canAdjustStock && (row?.quantity || 0) > 0"
                       (click)="transferRowStock(row)"
-                      style="border-color: #0284c7; color: #0284c7; font-weight: 600; padding: 0 10px; height: 32px; line-height: 32px;"
+                      style="border-color: #0284c7; color: #0284c7; font-weight: 600; padding: 0 8px; height: 30px; line-height: 30px;"
                       matTooltip="Quick transfer this item to another shop">
-                      <mat-icon style="font-size: 16px; width: 16px; height: 16px; vertical-align: middle; margin-right: 2px;">local_shipping</mat-icon>
+                      <mat-icon style="font-size: 15px; width: 15px; height: 15px; vertical-align: middle; margin-right: 2px;">local_shipping</mat-icon>
                       Transfer
                     </button>
-                    <span *ngIf="!isLowStock(row) && (!canAdjustStock || (row?.quantity || 0) <= 0)" class="muted-action">-</span>
                   </div>
                 </td>
               </tr>
               <tr *ngIf="rows.length === 0">
-                <td [attr.colspan]="((canCreateReorderDraft || canAdjustStock) ? 1 : 0) + (canViewSensitivePricing ? 12 : 10)" class="empty">
+                <td [attr.colspan]="(canViewSensitivePricing ? 13 : 11)" class="empty">
                   No stock records found.
                   <span class="empty-help">Create/confirm purchase to auto-generate stock entries.</span>
                 </td>

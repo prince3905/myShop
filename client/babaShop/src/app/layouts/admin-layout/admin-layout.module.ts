@@ -33,6 +33,7 @@ import { MatNativeDateModule } from "@angular/material/core";
 import { MatAutocompleteModule } from "@angular/material/autocomplete";
 import { StocksComponent } from "app/stocks/stocks.component";
 import { StockReorderPreviewDialogComponent } from "app/stocks/stock-reorder-preview-dialog.component";
+import { StockPassbookDialogComponent } from "app/stocks/stock-passbook-dialog.component";
 import { MatPaginatorModule } from "@angular/material/paginator";
 import { MatProgressSpinnerModule } from "@angular/material/progress-spinner";
 import { MatCheckboxModule } from "@angular/material/checkbox";
@@ -119,6 +120,7 @@ import { BarcodeCatalogComponent } from "app/all-items/barcode-catalog/barcode-c
     AddSalesComponent,
     StocksComponent,
     StockReorderPreviewDialogComponent,
+    StockPassbookDialogComponent,
     OrdersComponent,
     CreateOrderComponent,
     OrderDetailsComponent,

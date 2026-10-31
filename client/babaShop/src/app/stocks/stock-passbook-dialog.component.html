@@ -1,0 +1,276 @@
+<div class="passbook-dialog">
+  <!-- Header Bar -->
+  <div class="dialog-header">
+    <div class="header-left">
+      <div class="header-icon-wrap">
+        <mat-icon>receipt_long</mat-icon>
+      </div>
+      <div class="header-titles">
+        <div class="dialog-title">Stock Passbook / लेजर</div>
+        <div class="dialog-subtitle">
+          स्टॉक लेन-देन एवं रनिंग बैलेंस इतिहास (In/Out Timeline)
+        </div>
+      </div>
+    </div>
+    <button mat-icon-button class="close-btn" (click)="close()" aria-label="Close dialog">
+      <mat-icon>close</mat-icon>
+    </button>
+  </div>
+
+  <!-- Product Info Card -->
+  <div class="product-banner">
+    <div class="product-main-info">
+      <span class="product-title">{{ row?.product?.name || row?.productName || 'Product' }}</span>
+      <span class="model-badge" *ngIf="row?.model?.name || row?.modelName">
+        Model: <strong>{{ row?.model?.name || row?.modelName }}</strong>
+      </span>
+      <span class="sku-badge">
+        SKU: <strong>{{ row?.sku || row?.variation?.sku || '-' }}</strong>
+      </span>
+      <span class="size-badge" *ngIf="row?.variation?.attributes?.size">
+        Size: <strong>{{ row?.variation?.attributes?.size }}</strong>
+      </span>
+      <span class="attr-pill" *ngIf="row?.variation?.attributes?.color">
+        Color: {{ row?.variation?.attributes?.color }}
+      </span>
+    </div>
+  </div>
+
+  <!-- KPI Ribbon -->
+  <div class="kpi-ribbon">
+    <div class="kpi-box stock-kpi">
+      <div class="kpi-label">उपलब्ध स्टॉक (Live)</div>
+      <div class="kpi-val">{{ currentStock }} <span class="unit">Pcs</span></div>
+      <div class="kpi-sub">वर्तमान दुकान में उपलब्ध</div>
+    </div>
+
+    <div class="kpi-box factory-kpi" [class.has-pending]="pendingFactoryQty > 0">
+      <div class="kpi-label">
+        फैक्ट्री पेंडिंग
+      </div>
+      <div class="kpi-val">
+        <span *ngIf="pendingFactoryQty > 0">⏳ +</span>{{ pendingFactoryQty }}
+        <span class="unit">Pcs</span>
+      </div>
+      <div class="kpi-sub" *ngIf="pendingFactoryQty > 0">
+        माल बन चुका है, Approval बाकी
+      </div>
+      <div class="kpi-sub" *ngIf="pendingFactoryQty === 0">कोई पेंडिंग नहीं</div>
+    </div>
+
+    <div class="kpi-box in-kpi">
+      <div class="kpi-label">कुल इनफ्लो (Total IN)</div>
+      <div class="kpi-val in-val">+{{ totalIn }} <span class="unit">Pcs</span></div>
+      <div class="kpi-sub">फैक्ट्री पुश + परचेज</div>
+    </div>
+
+    <div class="kpi-box out-kpi">
+      <div class="kpi-label">कुल आउटफ्लो (OUT)</div>
+      <div class="kpi-val out-val">-{{ totalOut }} <span class="unit">Pcs</span></div>
+      <div class="kpi-sub">बिक्री + ट्रांसफर</div>
+    </div>
+  </div>
+
+  <!-- Filter & View Switcher Bar -->
+  <div class="filter-bar">
+    <div class="filter-chips-rail">
+      <button
+        class="chip-btn"
+        [class.active]="activeFilter === 'ALL'"
+        (click)="setFilter('ALL')">
+        सभी <span class="count-tag">{{ transactions.length }}</span>
+      </button>
+      <button
+        class="chip-btn"
+        [class.active]="activeFilter === 'FACTORY'"
+        (click)="setFilter('FACTORY')">
+        🏭 फैक्ट्री
+      </button>
+      <button
+        class="chip-btn"
+        [class.active]="activeFilter === 'SALE'"
+        (click)="setFilter('SALE')">
+        🛍️ बिक्री (POS)
+      </button>
+      <button
+        class="chip-btn"
+        [class.active]="activeFilter === 'TRANSFER'"
+        (click)="setFilter('TRANSFER')">
+        🚚 ट्रांसफर
+      </button>
+      <button
+        class="chip-btn"
+        [class.active]="activeFilter === 'ADJUSTMENT'"
+        (click)="setFilter('ADJUSTMENT')">
+        ⚙️ समायोजन
+      </button>
+    </div>
+
+    <div class="filter-actions">
+      <!-- View Mode Toggle -->
+      <div class="view-toggle-grp">
+        <button
+          type="button"
+          class="view-toggle-btn"
+          [class.active]="viewMode === 'cards'"
+          (click)="setViewMode('cards')"
+          matTooltip="Cards View (कार्ड व्यू)">
+          <mat-icon style="font-size: 16px; width: 16px; height: 16px;">view_agenda</mat-icon>
+          <span class="toggle-text">Cards</span>
+        </button>
+        <button
+          type="button"
+          class="view-toggle-btn"
+          [class.active]="viewMode === 'table'"
+          (click)="setViewMode('table')"
+          matTooltip="Table View (टेबल व्यू)">
+          <mat-icon style="font-size: 16px; width: 16px; height: 16px;">table_rows</mat-icon>
+          <span class="toggle-text">Table</span>
+        </button>
+      </div>
+
+      <button
+        mat-stroked-button
+        class="export-btn"
+        (click)="exportCsv()"
+        [disabled]="loading || !transactions.length"
+        matTooltip="Download CSV Ledger">
+        <mat-icon style="font-size: 16px; width: 16px; height: 16px; margin-right: 4px;">download</mat-icon>
+        <span class="export-text">CSV</span>
+      </button>
+    </div>
+  </div>
+
+  <!-- Content Area -->
+  <div class="content-container">
+    <div class="loading-wrap" *ngIf="loading">
+      <mat-spinner diameter="36"></mat-spinner>
+      <p class="loading-text">पासबुक लोड हो रहा है...</p>
+    </div>
+
+    <div class="empty-wrap" *ngIf="!loading && filteredTransactions.length === 0">
+      <mat-icon class="empty-icon">history</mat-icon>
+      <div class="empty-title">कोई लेन-देन नहीं मिला</div>
+      <div class="empty-sub">इस आइटम के लिए अभी कोई लेजर रिकॉर्ड दर्ज नहीं है।</div>
+    </div>
+
+    <!-- 1. TABLE VIEW (Horizontally scrollable, never cuts off) -->
+    <div class="table-scroll-wrap" *ngIf="!loading && filteredTransactions.length > 0 && viewMode === 'table'">
+      <table class="passbook-table">
+        <thead>
+          <tr>
+            <th style="min-width: 130px;">तारीख एवं समय</th>
+            <th style="min-width: 125px;">प्रकार (Type)</th>
+            <th>विवरण / Particulars</th>
+            <th style="width: 80px; text-align: center;">In (+)</th>
+            <th style="width: 80px; text-align: center;">Out (-)</th>
+            <th style="width: 95px; text-align: center;">बैलेंस</th>
+            <th style="width: 110px;">द्वारा (User)</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr *ngFor="let tx of filteredTransactions">
+            <!-- Date -->
+            <td class="date-cell">
+              <div class="date-main">{{ tx.createdAt | date:'dd MMM yyyy' }}</div>
+              <div class="date-time">{{ tx.createdAt | date:'hh:mm a' }}</div>
+            </td>
+
+            <!-- Type Badge -->
+            <td>
+              <span class="type-pill" [ngClass]="getTypeClass(tx)">
+                {{ getTypeLabel(tx) }}
+              </span>
+            </td>
+
+            <!-- Particulars / Note -->
+            <td class="particulars-cell">
+              <div class="note-text">{{ tx.note || '-' }}</div>
+              <div class="ref-sub" *ngIf="tx.referenceType">
+                Ref: {{ tx.referenceType }}
+              </div>
+            </td>
+
+            <!-- In Qty -->
+            <td class="qty-cell in-qty-cell">
+              <span *ngIf="(tx.deltaQuantity || 0) > 0" class="in-badge">
+                +{{ tx.deltaQuantity }}
+              </span>
+              <span *ngIf="(tx.deltaQuantity || 0) <= 0" class="dash-cell">-</span>
+            </td>
+
+            <!-- Out Qty -->
+            <td class="qty-cell out-qty-cell">
+              <span *ngIf="(tx.deltaQuantity || 0) < 0" class="out-badge">
+                {{ tx.deltaQuantity }}
+              </span>
+              <span *ngIf="(tx.deltaQuantity || 0) >= 0" class="dash-cell">-</span>
+            </td>
+
+            <!-- Running Balance -->
+            <td class="balance-cell">
+              <span class="balance-badge">
+                {{ tx.newQuantity ?? (tx.previousQuantity + tx.deltaQuantity) }}
+              </span>
+            </td>
+
+            <!-- User -->
+            <td class="actor-cell">
+              <div class="actor-name">{{ getActorName(tx) }}</div>
+              <div class="actor-role" *ngIf="tx.createdBy?.role">{{ tx.createdBy.role }}</div>
+            </td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <!-- 2. CARDS VIEW (Mobile-friendly layout) -->
+    <div class="cards-list-wrap" *ngIf="!loading && filteredTransactions.length > 0 && viewMode === 'cards'">
+      <div class="passbook-card" *ngFor="let tx of filteredTransactions">
+        <div class="card-top-row">
+          <div class="card-date-wrap">
+            <span class="card-date">{{ tx.createdAt | date:'dd MMM yyyy' }}</span>
+            <span class="card-time">{{ tx.createdAt | date:'hh:mm a' }}</span>
+          </div>
+          <span class="type-pill" [ngClass]="getTypeClass(tx)">
+            {{ getTypeLabel(tx) }}
+          </span>
+        </div>
+
+        <div class="card-note-box">
+          {{ tx.note || 'Movement recorded' }}
+        </div>
+
+        <div class="card-stats-row">
+          <div class="stat-unit">
+            <span class="stat-lbl">बदलाव:</span>
+            <span *ngIf="(tx.deltaQuantity || 0) > 0" class="in-badge">+{{ tx.deltaQuantity }} Pcs</span>
+            <span *ngIf="(tx.deltaQuantity || 0) < 0" class="out-badge">{{ tx.deltaQuantity }} Pcs</span>
+            <span *ngIf="(tx.deltaQuantity || 0) === 0" class="dash-cell">0</span>
+          </div>
+
+          <div class="stat-unit stat-balance">
+            <span class="stat-lbl">नया बैलेंस:</span>
+            <span class="balance-badge">{{ tx.newQuantity ?? (tx.previousQuantity + tx.deltaQuantity) }} Pcs</span>
+          </div>
+        </div>
+
+        <div class="card-footer-info">
+          <span>द्वारा: <strong>{{ getActorName(tx) }}</strong></span>
+          <span *ngIf="tx.referenceType" class="ref-tag">Ref: {{ tx.referenceType }}</span>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Dialog Footer -->
+  <div class="dialog-footer">
+    <div class="footer-tip">
+      <mat-icon style="font-size: 15px; width: 15px; height: 15px;">info</mat-icon>
+      हर लेन-देन के बाद बचा हुआ लाइव स्टॉक 'बैलेंस' में स्वतः अपडेट होता है।
+    </div>
+    <button mat-raised-button color="primary" class="footer-close-btn" (click)="close()">
+      बंद करें (Close)
+    </button>
+  </div>
+</div>
