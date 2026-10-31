@@ -1,6 +1,7 @@
 import { Component, HostListener, Inject, OnDestroy, OnInit, Renderer2 } from "@angular/core";
 import { DOCUMENT } from "@angular/common";
 import { Router } from "@angular/router";
+import { Subscription } from "rxjs";
 import { AuthService } from "app/shared/services/auth.service";
 import { MatDialog } from "@angular/material/dialog";
 import { ShopService } from "app/shared/services/shop.service";
@@ -301,6 +302,7 @@ export class SidebarComponent implements OnInit, OnDestroy {
   private readonly collapseKey = "sidebar_collapsed";
   private sidebarEl: HTMLElement | null = null;
   private mainPanelEl: HTMLElement | null = null;
+  private shopSub?: Subscription;
 
   constructor(
     private router: Router,
@@ -327,6 +329,10 @@ export class SidebarComponent implements OnInit, OnDestroy {
         this.shops = Array.isArray(res?.data) ? res.data : [];
       });
     }
+
+    this.shopSub = this.shopService.selectedShop$.subscribe((shopId) => {
+      this.selectedShop = shopId;
+    });
   }
 
   getCurrentShopLabel(): string {
@@ -342,12 +348,10 @@ export class SidebarComponent implements OnInit, OnDestroy {
   onShopChange(shopId: string) {
     const selectedShopObj = this.shops.find((shop: any) => shop._id === shopId);
     this.shopService.setSelectedShop(shopId, selectedShopObj?.shopCode || null);
-    window.location.reload();
   }
 
   clearShopSelection() {
     this.shopService.clearSelectedShop();
-    window.location.reload();
   }
 
   openShopSyncModal(): void {
@@ -358,7 +362,7 @@ export class SidebarComponent implements OnInit, OnDestroy {
 
     dialogRef.afterClosed().subscribe((didSync) => {
       if (didSync) {
-        window.location.reload();
+        this.shopService.setSelectedShop(this.shopService.getSelectedShop());
       }
     });
   }
@@ -378,6 +382,7 @@ export class SidebarComponent implements OnInit, OnDestroy {
   }
 
   ngOnDestroy(): void {
+    this.shopSub?.unsubscribe();
     this.syncBodyClass();
   }
 

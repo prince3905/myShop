@@ -65,7 +65,7 @@ export class NavbarComponent implements OnInit {
 
     dialogRef.afterClosed().subscribe((didSync) => {
       if (didSync) {
-        window.location.reload();
+        this.shopService.setSelectedShop(this.shopService.getSelectedShop());
       }
     });
   }
@@ -111,12 +111,10 @@ export class NavbarComponent implements OnInit {
   onShopChange(shopId: string) {
     const selectedShopObj = this.shops.find((shop: any) => shop._id === shopId);
     this.shopService.setSelectedShop(shopId, selectedShopObj?.shopCode || null);
-    window.location.reload();
   }
 
   clearShopSelection() {
     this.shopService.clearSelectedShop();
-    window.location.reload();
   }
 
   isGlobalReadOnlyMode(): boolean {

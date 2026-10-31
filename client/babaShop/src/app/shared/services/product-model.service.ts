@@ -4,6 +4,8 @@ import { Observable, of, throwError } from "rxjs";
 import { catchError, shareReplay, tap } from "rxjs/operators";
 import { environment } from "../../../environments/environment";
 
+import { AuthService } from "./auth.service";
+
 @Injectable({
   providedIn: "root",
 })
@@ -12,7 +14,14 @@ export class ProductModelService {
   private readonly responseCache = new Map<string, { expiresAt: number; value: any }>();
   private readonly inflightCache = new Map<string, Observable<any>>();
 
-  constructor(private http: HttpClient) {}
+  constructor(
+    private http: HttpClient,
+    private authService: AuthService,
+  ) {
+    this.authService.currentShop$.subscribe(() => {
+      this.clearCache();
+    });
+  }
 
   get baseURL(): string {
     return environment.apiBaseURL;
@@ -56,9 +65,13 @@ export class ProductModelService {
     return request$;
   }
 
-  createModel(payload: any): Observable<any> {
+  clearCache(): void {
     this.responseCache.clear();
     this.inflightCache.clear();
+  }
+
+  createModel(payload: any): Observable<any> {
+    this.clearCache();
     return this.http.post(`${this.baseURL}/api/product-models`, payload);
   }
 

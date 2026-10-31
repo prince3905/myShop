@@ -4,6 +4,8 @@ import { Observable, of, throwError } from "rxjs";
 import { catchError, shareReplay, tap } from "rxjs/operators";
 import { environment } from "../../../environments/environment";
 
+import { AuthService } from "./auth.service";
+
 @Injectable({
   providedIn: "root",
 })
@@ -12,7 +14,14 @@ export class VariationService {
   private readonly responseCache = new Map<string, { expiresAt: number; value: any }>();
   private readonly inflightCache = new Map<string, Observable<any>>();
 
-  constructor(private http: HttpClient) {}
+  constructor(
+    private http: HttpClient,
+    private authService: AuthService,
+  ) {
+    this.authService.currentShop$.subscribe(() => {
+      this.clearCache();
+    });
+  }
 
   get baseURL(): string {
     return environment.apiBaseURL;

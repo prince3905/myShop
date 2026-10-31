@@ -18,7 +18,11 @@ export class CategoryService {
     private http: HttpClient,
     private authService: AuthService,
     private productService: ProductService,
-  ) {}
+  ) {
+    this.authService.currentShop$.subscribe(() => {
+      this.clearCache();
+    });
+  }
 
   get baseURL(): string {
     return environment.apiBaseURL;

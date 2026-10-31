@@ -1,8 +1,10 @@
-import { Component, OnInit, AfterViewInit, OnDestroy } from '@angular/core';
+import { Component, OnInit, AfterViewInit, OnDestroy, ChangeDetectorRef } from '@angular/core';
 import { Location, PopStateEvent } from '@angular/common';
 import { Router, NavigationEnd, NavigationStart, Event as RouterEvent } from '@angular/router';
 import PerfectScrollbar from 'perfect-scrollbar';
 import { filter, Subscription } from 'rxjs';
+import { skip, distinctUntilChanged } from 'rxjs/operators';
+import { ShopService } from 'app/shared/services/shop.service';
 
 @Component({
   selector: 'app-admin-layout',
@@ -10,14 +12,21 @@ import { filter, Subscription } from 'rxjs';
   styleUrls: ['./admin-layout.component.scss']
 })
 export class AdminLayoutComponent implements OnInit, AfterViewInit, OnDestroy {
+  isOutletActive = true;
   private _router: Subscription;
   private _navigationSubscription: Subscription;
+  private shopSub?: Subscription;
   private lastPoppedUrl: string | undefined;
   private yScrollStack: number[] = [];
   private mainPanelScrollbar?: PerfectScrollbar;
   private sidebarScrollbar?: PerfectScrollbar;
 
-  constructor( public location: Location, private router: Router) {}
+  constructor(
+    public location: Location,
+    private router: Router,
+    private shopService: ShopService,
+    private cdr: ChangeDetectorRef,
+  ) {}
 
   ngOnInit() {
       const isWindows = navigator.platform.indexOf('Win') > -1;
@@ -53,6 +62,17 @@ export class AdminLayoutComponent implements OnInit, AfterViewInit, OnDestroy {
            this.mainPanelScrollbar?.update();
            this.sidebarScrollbar?.update();
       });
+
+      this.shopSub = this.shopService.selectedShop$
+        .pipe(skip(1), distinctUntilChanged())
+        .subscribe(() => {
+          this.isOutletActive = false;
+          this.cdr.detectChanges();
+          setTimeout(() => {
+            this.isOutletActive = true;
+            this.cdr.detectChanges();
+          }, 10);
+        });
   }
 
   ngAfterViewInit() {
@@ -83,6 +103,7 @@ export class AdminLayoutComponent implements OnInit, AfterViewInit, OnDestroy {
   ngOnDestroy(): void {
       this._router?.unsubscribe();
       this._navigationSubscription?.unsubscribe();
+      this.shopSub?.unsubscribe();
       this.mainPanelScrollbar?.destroy();
       this.sidebarScrollbar?.destroy();
   }

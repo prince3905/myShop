@@ -17,7 +17,11 @@ export class BrandService {
   constructor(
     private http: HttpClient,
     private authService: AuthService,
-  ) {}
+  ) {
+    this.authService.currentShop$.subscribe(() => {
+      this.clearCache();
+    });
+  }
 
   get baseURL(): string {
     return environment.apiBaseURL;

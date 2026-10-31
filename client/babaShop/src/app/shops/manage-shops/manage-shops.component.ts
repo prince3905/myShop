@@ -84,6 +84,5 @@ export class ManageShopsComponent implements OnInit {
   switchShop(shop: any): void {
     this.shopService.setSelectedShop(shop?._id, shop?.shopCode || null);
     this.snackBar.open(`Switched to ${shop?.name || "shop"}`, "Close", { duration: 2000 });
-    window.location.reload();
   }
 }
