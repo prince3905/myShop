@@ -51,6 +51,55 @@ const normalizeOptionalDate = (raw) => {
   return dateStr ? new Date(`${dateStr}T00:00:00.000Z`) : null;
 };
 
+const findExistingKhorakiForDay = async ({ shopId, staffId, entryDate, excludeWorkId = null }) => {
+  const dayStart = startOfDay(entryDate);
+  const dayEnd = endOfDay(entryDate);
+  if (!dayStart || !dayEnd) return null;
+
+  const query = {
+    shop: shopId,
+    staff: staffId,
+    entryDate: { $gte: dayStart, $lte: dayEnd },
+    isDeleted: false,
+    isKhorakiIncluded: true,
+    khorakiAmount: { $gt: 0 },
+  };
+  if (excludeWorkId) {
+    query._id = { $ne: excludeWorkId };
+  }
+
+  return StaffDailyWork.findOne(query)
+    .select("_id khorakiAmount factoryProductName attendanceStatus createdAt")
+    .lean();
+};
+
+const findRecentDuplicateDailyWork = async ({
+  shopId,
+  staffId,
+  entryDate,
+  factoryProductId = null,
+  workItemId = null,
+  unitsCompleted = 0,
+}) => {
+  const dayStart = startOfDay(entryDate);
+  const dayEnd = endOfDay(entryDate);
+  if (!dayStart || !dayEnd) return null;
+
+  const cooldownSince = new Date(Date.now() - 3 * 60 * 1000);
+  return StaffDailyWork.findOne({
+    shop: shopId,
+    staff: staffId,
+    entryDate: { $gte: dayStart, $lte: dayEnd },
+    factoryProduct: factoryProductId || null,
+    workItem: workItemId || null,
+    unitsCompleted: Number(unitsCompleted || 0),
+    isDeleted: false,
+    createdAt: { $gte: cooldownSince },
+  })
+    .select("_id unitsCompleted factoryProductName khorakiAmount createdAt")
+    .lean();
+};
+
 const populateDailyWorkQuery = (query) =>
   query
     .populate("staff", "name phone staffType workType rateType rate active")
@@ -387,10 +436,49 @@ exports.createDailyWork = async (req, res) => {
       return res.status(stockError.status).json(stockError);
     }
 
-    const isKhorakiIncluded = req.body?.isKhorakiIncluded === true || req.body?.includeKhoraki === true || req.body?.khoraki === true;
+    const rawKhorakiFlag = req.body?.isKhorakiIncluded === true || req.body?.includeKhoraki === true || req.body?.khoraki === true;
     let computedKhorakiAmount = Number(req.body?.khorakiAmount ?? (attendanceStatus === "HALF_DAY" ? 50 : 100));
-    if (attendanceStatus === "ABSENT") {
+    if (attendanceStatus === "ABSENT" || !Number.isFinite(computedKhorakiAmount) || computedKhorakiAmount <= 0) {
       computedKhorakiAmount = 0;
+    }
+    const isKhorakiIncluded = rawKhorakiFlag && computedKhorakiAmount > 0;
+
+    if (req.body?.allowDuplicate !== true) {
+      const recentDuplicate = await findRecentDuplicateDailyWork({
+        shopId: req.shopId,
+        staffId: staff._id,
+        entryDate,
+        factoryProductId: factoryProduct?._id || null,
+        workItemId: workItem?._id || null,
+        unitsCompleted,
+      });
+      if (recentDuplicate) {
+        const unitLabel = `${factoryProduct?.unitLabel || workItem?.unit || "PCS"}`.trim();
+        return res.status(409).json({
+          success: false,
+          code: "RECENT_DUPLICATE_WORK",
+          message:
+            unitsCompleted > 0
+              ? `${staff.name} ke liye ${toDateString(entryDate)} ko same item (${unitsCompleted} ${unitLabel}) ki entry abhi thodi der pehle save hui hai!`
+              : `${staff.name} ke liye ${toDateString(entryDate)} ki entry abhi thodi der pehle save hui hai!`,
+        });
+      }
+    }
+
+    if (isKhorakiIncluded && req.body?.allowExtraKhoraki !== true) {
+      const existingKhoraki = await findExistingKhorakiForDay({
+        shopId: req.shopId,
+        staffId: staff._id,
+        entryDate,
+      });
+      if (existingKhoraki) {
+        return res.status(409).json({
+          success: false,
+          code: "DUPLICATE_KHORAKI",
+          existingKhorakiAmount: Number(existingKhoraki.khorakiAmount || 0),
+          message: `${staff.name} ko ${toDateString(entryDate)} ki Khoraki (₹${existingKhoraki.khorakiAmount}) pehle hi mil chuki hai! Double Khoraki bachane ke liye roka gaya hai.`,
+        });
+      }
     }
 
     const dailyWork = await StaffDailyWork.create({
@@ -730,10 +818,28 @@ exports.updateDailyWork = async (req, res) => {
       req.body?.earnedAmount ?? dailyWork.earnedAmount,
       factoryProduct?.workerPieceRate ?? workItem?.pieceRate ?? dailyWork.pieceRate,
     );
-    const isKhorakiIncluded = req.body?.isKhorakiIncluded === true;
+    const rawKhorakiFlag = req.body?.isKhorakiIncluded === true;
     let computedKhorakiAmount = Number(req.body?.khorakiAmount ?? (attendanceStatus === "HALF_DAY" ? 50 : 100));
-    if (attendanceStatus === "ABSENT" || !Number.isFinite(computedKhorakiAmount) || computedKhorakiAmount < 0) {
+    if (attendanceStatus === "ABSENT" || !Number.isFinite(computedKhorakiAmount) || computedKhorakiAmount <= 0) {
       computedKhorakiAmount = 0;
+    }
+    const isKhorakiIncluded = rawKhorakiFlag && computedKhorakiAmount > 0;
+
+    if (isKhorakiIncluded && req.body?.allowExtraKhoraki !== true) {
+      const existingKhoraki = await findExistingKhorakiForDay({
+        shopId: req.shopId,
+        staffId: staff._id,
+        entryDate,
+        excludeWorkId: dailyWork._id,
+      });
+      if (existingKhoraki) {
+        return res.status(409).json({
+          success: false,
+          code: "DUPLICATE_KHORAKI",
+          existingKhorakiAmount: Number(existingKhoraki.khorakiAmount || 0),
+          message: `${staff.name} ko ${toDateString(entryDate)} ki Khoraki (₹${existingKhoraki.khorakiAmount}) pehle hi mil chuki hai!`,
+        });
+      }
     }
 
     dailyWork.isKhorakiIncluded = isKhorakiIncluded;
@@ -1125,6 +1231,23 @@ exports.updateKhorakiEntry = async (req, res) => {
 
     if (req.body?.attendanceStatus && ["PRESENT", "HALF_DAY", "ABSENT"].includes(req.body.attendanceStatus)) {
       dailyWork.attendanceStatus = req.body.attendanceStatus;
+    }
+
+    if (newAmount > 0 && req.body?.allowExtraKhoraki !== true) {
+      const existingKhoraki = await findExistingKhorakiForDay({
+        shopId: req.shopId,
+        staffId: dailyWork.staff,
+        entryDate: dailyWork.entryDate,
+        excludeWorkId: dailyWork._id,
+      });
+      if (existingKhoraki) {
+        return res.status(409).json({
+          success: false,
+          code: "DUPLICATE_KHORAKI",
+          existingKhorakiAmount: Number(existingKhoraki.khorakiAmount || 0),
+          message: `${toDateString(dailyWork.entryDate)} ko is worker ki Khoraki (₹${existingKhoraki.khorakiAmount}) pehle hi add ho chuki hai!`,
+        });
+      }
     }
 
     dailyWork.isKhorakiIncluded = newAmount > 0;

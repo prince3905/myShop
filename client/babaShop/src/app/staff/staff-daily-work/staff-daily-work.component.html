@@ -210,8 +210,13 @@
 
               <mat-form-field appearance="outline" class="full-width" style="margin-bottom: -0.5em;">
                 <span matPrefix style="font-weight: 800; color: #ea580c; font-size: 18px; margin-right: 4px;">₹</span>
-                <input matInput type="number" [(ngModel)]="dailyWorkForm.khorakiAmount" name="khorakiAmount" min="0" (input)="onFormKhorakiAmountInput()" placeholder="100" style="font-size: 18px; font-weight: 800; color: #ea580c;" />
+                <input matInput type="number" [(ngModel)]="dailyWorkForm.khorakiAmount" name="khorakiAmount" min="0" (input)="onFormKhorakiAmountInput()" placeholder="0" style="font-size: 18px; font-weight: 800; color: #ea580c;" />
               </mat-form-field>
+
+              <div *ngIf="existingKhorakiOnSelectedDate as existingKh" style="margin-top: 8px; background: #fef2f2; border: 1px solid #fecaca; color: #b91c1c; border-radius: 8px; padding: 6px 10px; font-size: 12px; font-weight: 700; display: flex; align-items: center; gap: 6px;">
+                <mat-icon style="font-size: 16px; width: 16px; height: 16px;">warning</mat-icon>
+                <span>Is date ko ₹{{ resolveKhorakiAmount(existingKh) }} Khoraki pehle hi add ho chuki hai — dobara add karne ki zarurat nahi.</span>
+              </div>
 
               <!-- Quick Selection Chips: ₹0 (None), ₹50, ₹100, ₹120, ₹150, ₹200 -->
               <div style="display: flex; gap: 6px; margin-top: 10px; flex-wrap: wrap;">
@@ -513,7 +518,7 @@
               </div>
               <div style="background: #fff7ed; color: #ea580c; border: 1.5px solid #fdba74; font-weight: 800; padding: 6px 12px; border-radius: 10px; font-size: 14px; display: flex; align-items: center; gap: 6px;">
                 <mat-icon style="font-size: 18px; width: 18px; height: 18px; color: #ea580c;">lunch_dining</mat-icon>
-                ₹{{ item.khorakiAmount || (item.attendanceStatus === 'HALF_DAY' ? 50 : 100) }}
+                ₹{{ resolveKhorakiAmount(item) }}
               </div>
             </div>
 

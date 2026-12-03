@@ -252,9 +252,18 @@ export class FactoryVerificationComponent implements OnInit {
       this.snackBar.open("Target shop select karo", "Close", { duration: 2500 });
       return;
     }
-    const confirmed = window.confirm(
-      `Verified qty ko ${targetShop?.shopCode || targetShop?.name || "selected shop"} me push karna hai?\n\n${row?.factoryProductName || row?.factoryProduct?.name || "Factory Product"}`
-    );
+    const sourceShopId = this.getRowSourceShopId(row);
+    const sourceShop = this.targetShopOptions.find((item: any) => item?._id === sourceShopId);
+    const targetLabel = this.getShopLabel(targetShop) !== "-" ? this.getShopLabel(targetShop) : "selected shop";
+    const productName = row?.factoryProductName || row?.factoryProduct?.name || "Factory Product";
+    const pushQtyLabel = `${row?.verifiedQty || 0} ${row?.unit || "PCS"}`;
+    const isCrossShop = !!sourceShopId && targetShopId !== sourceShopId;
+
+    const confirmMessage = isCrossShop
+      ? `⚠️ DHYAN DEIN: ALAG DUKAN ME PUSH!\n\nFactory Shop: ${this.getShopLabel(sourceShop) !== "-" ? this.getShopLabel(sourceShop) : "Current Factory Shop"}\nTarget Shop: ${targetLabel}\nProduct: ${productName} (${pushQtyLabel})\n\nKya aap sach me doosri dukan (${targetLabel}) me stock push karna chahte hain?`
+      : `Verified qty (${pushQtyLabel}) ko ${targetLabel} me push karna hai?\n\n${productName}`;
+
+    const confirmed = window.confirm(confirmMessage);
     if (!confirmed) {
       return;
     }
@@ -432,11 +441,46 @@ export class FactoryVerificationComponent implements OnInit {
     });
   }
 
+  getRowSourceShopId(row: any): string {
+    return `${row?.shop?._id || row?.shop || this.currentShopId || ""}`.trim();
+  }
+
+  isCrossShopSelection(row: any): boolean {
+    const selectedId = `${this.selectedTargetShopByRow[row?._id] || ""}`.trim();
+    const sourceId = this.getRowSourceShopId(row);
+    return !!selectedId && !!sourceId && selectedId !== sourceId;
+  }
+
+  getSelectedTargetShop(row: any): any {
+    const selectedId = `${this.selectedTargetShopByRow[row?._id] || ""}`.trim();
+    return this.targetShopOptions.find((item: any) => `${item?._id || ""}` === selectedId) || null;
+  }
+
   private ensureTargetShopSelection(row: any): void {
-    if (!row?._id || this.selectedTargetShopByRow[row._id]) {
+    if (!row?._id) {
       return;
     }
-    this.selectedTargetShopByRow[row._id] = row?.pushedToShop?._id || "";
+    const existing = `${this.selectedTargetShopByRow[row._id] || ""}`.trim();
+    if (
+      existing &&
+      (!this.targetShopOptions.length || this.targetShopOptions.some((s: any) => `${s?._id || ""}` === existing))
+    ) {
+      return;
+    }
+    const pushedShopId = `${row?.pushedToShop?._id || ""}`.trim();
+    if (pushedShopId) {
+      this.selectedTargetShopByRow[row._id] = pushedShopId;
+      return;
+    }
+    const defaultShopId = this.getRowSourceShopId(row);
+    if (
+      defaultShopId &&
+      (!this.targetShopOptions.length || this.targetShopOptions.some((s: any) => `${s?._id || ""}` === defaultShopId))
+    ) {
+      this.selectedTargetShopByRow[row._id] = defaultShopId;
+      return;
+    }
+    this.selectedTargetShopByRow[row._id] = "";
   }
 
   getShopLabel(shop: any): string {

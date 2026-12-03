@@ -222,6 +222,10 @@
                 </mat-option>
               </mat-select>
             </mat-form-field>
+            <div class="cross-shop-warning" *ngIf="isCrossShopSelection(row)" style="display:flex; align-items:center; gap:6px; background:#fef2f2; color:#b91c1c; border:1px solid #fecaca; border-radius:8px; padding:6px 10px; font-size:12px; font-weight:600; margin-bottom:8px;">
+              <mat-icon style="font-size:16px; width:16px; height:16px;">warning</mat-icon>
+              <span>Alag dukan selected: {{ getShopLabel(getSelectedTargetShop(row)) }}</span>
+            </div>
             <button mat-raised-button color="warn" class="push-btn" [disabled]="actingId === row._id" (click)="pushToShop(row)">
               <mat-icon>{{ actingId === row._id ? 'hourglass_top' : 'local_shipping' }}</mat-icon>
               Push To Shop

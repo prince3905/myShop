@@ -32,7 +32,7 @@ export class StaffDailyWorkComponent implements OnInit {
     unitsCompleted: 0,
     earnedAmount: 0,
     isKhorakiIncluded: false,
-    khorakiAmount: 100,
+    khorakiAmount: 0,
     note: "",
   };
 
@@ -76,6 +76,35 @@ export class StaffDailyWorkComponent implements OnInit {
     if (status === "HALF_DAY") return 50;
     if (status === "ABSENT") return 0;
     return 100;
+  }
+
+  get existingKhorakiOnSelectedDate(): any | null {
+    const staffId = `${this.dailyWorkForm.staff || ""}`.trim();
+    const entryDateStr = this.formatDate(this.dailyWorkForm.entryDate);
+    if (!staffId || !entryDateStr) {
+      return null;
+    }
+    const list = this.allDailyWorks?.length ? this.allDailyWorks : this.dailyWorks;
+    return (
+      (list || []).find((dw: any) => {
+        if (!dw?._id || (this.editingDailyWorkId && dw._id === this.editingDailyWorkId)) {
+          return false;
+        }
+        const dwStaffId = `${dw?.staff?._id || dw?.staff || ""}`.trim();
+        const dwDateStr = this.formatDate(new Date(dw?.entryDate));
+        return dwStaffId === staffId && dwDateStr === entryDateStr && dw?.isKhorakiIncluded === true && Number(dw?.khorakiAmount || 0) > 0;
+      }) || null
+    );
+  }
+
+  resolveKhorakiAmount(item: any): number {
+    if (!item || !item.isKhorakiIncluded) {
+      return Number(item?.khorakiAmount || 0);
+    }
+    if (item.khorakiAmount !== undefined && item.khorakiAmount !== null) {
+      return Number(item.khorakiAmount);
+    }
+    return item.attendanceStatus === "HALF_DAY" ? 50 : 100;
   }
 
   get productionWorkList(): any[] {
@@ -384,11 +413,15 @@ export class StaffDailyWorkComponent implements OnInit {
       return;
     }
 
-    this.savingDailyWork = true;
+    const khorakiAmt = Number(this.dailyWorkForm.khorakiAmount || 0);
+    const isKhorakiIncluded = this.dailyWorkForm.isKhorakiIncluded === true && khorakiAmt > 0 && this.dailyWorkForm.attendanceStatus !== "ABSENT";
+
     const payload = {
       ...this.dailyWorkForm,
       entryDate: this.formatDate(this.dailyWorkForm.entryDate),
       earnedAmount: this.earnedAmountPreview,
+      isKhorakiIncluded,
+      khorakiAmount: isKhorakiIncluded ? khorakiAmt : 0,
       pieceRate: this.editingDailyWorkId
         ? Number(this.dailyWorkForm.pieceRate ?? this.selectedFactoryProduct?.workerPieceRate ?? 0)
         : Number(this.selectedFactoryProduct?.workerPieceRate ?? this.dailyWorkForm.pieceRate ?? 0),
@@ -396,6 +429,11 @@ export class StaffDailyWorkComponent implements OnInit {
       unit: this.selectedFactoryProduct?.unitLabel || this.dailyWorkForm.unit || "PCS",
     };
 
+    this.sendDailyWorkRequest(payload, form);
+  }
+
+  private sendDailyWorkRequest(payload: any, form: NgForm): void {
+    this.savingDailyWork = true;
     const request$ = this.editingDailyWorkId
       ? this.staffDailyWorkService.updateDailyWork(this.editingDailyWorkId, payload)
       : this.staffDailyWorkService.createDailyWork(payload);
@@ -406,12 +444,15 @@ export class StaffDailyWorkComponent implements OnInit {
         this.snackBar.open(
           response?.message || (this.editingDailyWorkId ? "Daily work updated" : "Daily work entry added"),
           "Close",
-          { duration: 2500 },
+          { duration: 2800 },
         );
         const wasEditing = !!this.editingDailyWorkId;
+        const isPureKhoraki = payload.isKhorakiIncluded && Number(payload.unitsCompleted || 0) === 0;
         this.cancelEdit(form);
-        if (payload.isKhorakiIncluded && this.activeTab === 'KHORAKI') {
+        if (isPureKhoraki) {
           this.activeTab = 'KHORAKI';
+        } else if (Number(payload.unitsCompleted || 0) > 0) {
+          this.activeTab = 'WORK';
         }
         if (wasEditing) {
           this.mobileSection = 'LIST';
@@ -420,6 +461,21 @@ export class StaffDailyWorkComponent implements OnInit {
       },
       error: (error) => {
         this.savingDailyWork = false;
+        const code = error?.error?.code;
+        if (error?.status === 409 && code === 'RECENT_DUPLICATE_WORK') {
+          const ok = window.confirm(`${error.error.message}\n\nKya aap sach me ek aur alag entry add karna chahte hain?`);
+          if (ok) {
+            this.sendDailyWorkRequest({ ...payload, allowDuplicate: true }, form);
+          }
+          return;
+        }
+        if (error?.status === 409 && code === 'DUPLICATE_KHORAKI') {
+          const ok = window.confirm(`${error.error.message}\n\nOK = Extra Khoraki ke sath save karein\nCancel = Wapas form par jayein`);
+          if (ok) {
+            this.sendDailyWorkRequest({ ...payload, allowExtraKhoraki: true }, form);
+          }
+          return;
+        }
         this.showError(error?.error?.message || "Failed to save daily work entry");
       },
     });
@@ -429,6 +485,8 @@ export class StaffDailyWorkComponent implements OnInit {
     if (!this.canEditRow(dailyWork)) {
       return;
     }
+
+    const khorakiIncluded = dailyWork.isKhorakiIncluded === true && Number(dailyWork.khorakiAmount || 0) > 0;
 
     this.editingDailyWorkId = dailyWork._id;
     this.mobileSection = 'FORM';
@@ -447,8 +505,8 @@ export class StaffDailyWorkComponent implements OnInit {
       linkedJob: dailyWork.linkedJob || "",
       unitsCompleted: Number(dailyWork.unitsCompleted || 0),
       earnedAmount: Number(dailyWork.earnedAmount || 0),
-      isKhorakiIncluded: dailyWork.isKhorakiIncluded === true,
-      khorakiAmount: Number(dailyWork.khorakiAmount || 100),
+      isKhorakiIncluded: khorakiIncluded,
+      khorakiAmount: khorakiIncluded ? Number(dailyWork.khorakiAmount || 0) : 0,
       note: dailyWork.note || "",
     };
     window.scrollTo({ top: 0, behavior: "smooth" });
@@ -472,7 +530,7 @@ export class StaffDailyWorkComponent implements OnInit {
       unitsCompleted: 0,
       earnedAmount: 0,
       isKhorakiIncluded: false,
-      khorakiAmount: 100,
+      khorakiAmount: 0,
       note: "",
     };
     if (form) {
@@ -786,16 +844,17 @@ export class StaffDailyWorkComponent implements OnInit {
     }
   }
 
-  saveQuickEditKhoraki(): void {
+  saveQuickEditKhoraki(allowExtraKhoraki = false): void {
     if (!this.quickEditingKhoraki?._id || this.quickEditSaving) return;
     this.quickEditSaving = true;
 
-    const payload = {
+    const payload: any = {
       khorakiAmount: Number(this.quickEditForm.khorakiAmount || 0),
       attendanceStatus: this.quickEditForm.attendanceStatus,
       entryDate: this.formatDate(this.quickEditForm.entryDate),
       factoryProduct: this.quickEditForm.factoryProduct || null,
       note: this.quickEditForm.note,
+      allowExtraKhoraki,
     };
 
     this.staffDailyWorkService.updateKhoraki(this.quickEditingKhoraki._id, payload).subscribe({
@@ -807,6 +866,13 @@ export class StaffDailyWorkComponent implements OnInit {
       },
       error: (error) => {
         this.quickEditSaving = false;
+        if (error?.status === 409 && error?.error?.code === 'DUPLICATE_KHORAKI') {
+          const ok = window.confirm(`${error.error.message}\n\nKya aap fir bhi extra Khoraki save karna chahte hain?`);
+          if (ok) {
+            this.saveQuickEditKhoraki(true);
+          }
+          return;
+        }
         this.showError(error?.error?.message || "Failed to update Khoraki");
       },
     });
@@ -824,10 +890,7 @@ export class StaffDailyWorkComponent implements OnInit {
   }
 
   getKhorakiTotalSum(): number {
-    return (this.khorakiList || []).reduce((sum, item) => {
-      const amt = Number(item.khorakiAmount || (item.attendanceStatus === "HALF_DAY" ? 50 : 100));
-      return sum + amt;
-    }, 0);
+    return (this.khorakiList || []).reduce((sum, item) => sum + this.resolveKhorakiAmount(item), 0);
   }
 
   getWorkerKhorakiSummaries(): Array<{ name: string; count: number; total: number }> {
@@ -837,9 +900,8 @@ export class StaffDailyWorkComponent implements OnInit {
       if (!map[name]) {
         map[name] = { name, count: 0, total: 0 };
       }
-      const amt = Number(item.khorakiAmount || (item.attendanceStatus === "HALF_DAY" ? 50 : 100));
       map[name].count += 1;
-      map[name].total += amt;
+      map[name].total += this.resolveKhorakiAmount(item);
     });
     return Object.values(map).sort((a, b) => b.total - a.total);
   }

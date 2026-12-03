@@ -186,15 +186,16 @@ export class StaffPaymentsComponent implements OnInit {
     }, 300);
   }
 
-  submitPayment(form: NgForm): void {
+  submitPayment(form: NgForm, allowDuplicate = false): void {
     if (form.invalid || this.savingPayment) {
       return;
     }
 
     this.savingPayment = true;
-    const payload = {
+    const payload: any = {
       ...this.paymentForm,
       entryDate: this.formatDate(this.paymentForm.entryDate),
+      allowDuplicate,
     };
     const request$ = this.editingPaymentId
       ? this.staffPaymentService.updatePayment(this.editingPaymentId, payload)
@@ -215,6 +216,13 @@ export class StaffPaymentsComponent implements OnInit {
       },
       error: (error) => {
         this.savingPayment = false;
+        if (error?.status === 409 && error?.error?.code === 'RECENT_DUPLICATE_PAYMENT') {
+          const ok = window.confirm(`${error.error.message}\n\nKya aap sach me ek aur same payment entry add karna chahte hain?`);
+          if (ok) {
+            this.submitPayment(form, true);
+          }
+          return;
+        }
         this.showError(error?.error?.message || "Failed to save entry");
       },
     });
@@ -415,7 +423,7 @@ export class StaffPaymentsComponent implements OnInit {
       this.filters.dateFrom = "";
       this.filters.dateTo = "";
     } else if (type === "TODAY") {
-      const today = new Date().toISOString().slice(0, 10);
+      const today = this.formatDate(new Date());
       if (this.filters.dateFrom === today && this.filters.dateTo === today) {
         this.filters.dateFrom = "";
         this.filters.dateTo = "";
@@ -435,7 +443,7 @@ export class StaffPaymentsComponent implements OnInit {
   }
 
   isTodayFilterActive(): boolean {
-    const today = new Date().toISOString().slice(0, 10);
+    const today = this.formatDate(new Date());
     return this.filters.dateFrom === today && this.filters.dateTo === today;
   }
 

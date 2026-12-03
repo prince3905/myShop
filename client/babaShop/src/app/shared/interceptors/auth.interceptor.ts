@@ -5,10 +5,11 @@ import {
   HttpEvent,
   HttpInterceptor,
   HttpErrorResponse,
+  HttpResponse,
 } from '@angular/common/http';
 import { Observable, throwError } from 'rxjs';
 import { AuthService } from '../services/auth.service';
-import { catchError } from 'rxjs/operators';
+import { catchError, finalize, tap } from 'rxjs/operators';
 import { Router } from '@angular/router';
 import { MatSnackBar } from '@angular/material/snack-bar';
 
@@ -17,6 +18,11 @@ export class AuthInterceptor implements HttpInterceptor {
   private lastShopWarningAt = 0;
   private lastErrorToastAt = 0;
   private lastErrorToastMessage = '';
+  private inFlightSignatures = new Set<string>();
+  private pendingPostKeys = new Map<string, { key: string; expiresAt: number }>();
+  private readonly pendingKeysStorageKey = 'babashop_pending_idempotency_keys';
+  private readonly idempotencyTtlMs = 10 * 60 * 1000;
+  private readonly mutatingMethods = ['POST', 'PUT', 'PATCH', 'DELETE'];
   private readonly shopScopedPrefixes = [
     '/api/distributor',
     '/api/distributor-ledger',
@@ -98,8 +104,8 @@ export class AuthInterceptor implements HttpInterceptor {
       if (firstError?.path === 'customerPhone') return 'Invalid phone number. Use 10 digit number.';
     }
 
-    if (err.status === 0) {
-      return 'Server se connection nahi ho pa raha. Please check backend/server.';
+    if (err.status === 0 || err.status === 408 || err.status === 504) {
+      return 'Network delay ya connection drop hua hai. Dubara Save karne par duplicate entry nahi banegi.';
     }
     if (err.status === 400) {
       return 'Request valid nahi thi. Please entered data check karke dobara try karo.';
@@ -126,6 +132,87 @@ export class AuthInterceptor implements HttpInterceptor {
     return 'Something went wrong. Please try again.';
   }
 
+  private stableSerialize(value: any, seen = new WeakSet()): string {
+    if (value === null || value === undefined) {
+      return String(value);
+    }
+    if (value instanceof Date) {
+      return `Date:${value.toISOString()}`;
+    }
+    if (typeof FormData !== 'undefined' && value instanceof FormData) {
+      return `FormData:${Date.now()}`;
+    }
+    if (typeof value !== 'object') {
+      return JSON.stringify(value);
+    }
+    if (seen.has(value)) {
+      return '"[Circular]"';
+    }
+    seen.add(value);
+    if (Array.isArray(value)) {
+      return `[${value.map((item) => this.stableSerialize(item, seen)).join(',')}]`;
+    }
+    const keys = Object.keys(value).sort();
+    return `{${keys.map((k) => `${JSON.stringify(k)}:${this.stableSerialize(value[k], seen)}`).join(',')}}`;
+  }
+
+  private generateUuid(): string {
+    try {
+      if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+        return crypto.randomUUID();
+      }
+    } catch (_) {}
+    return `idem-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
+  }
+
+  private syncPendingKeysToStorage(): void {
+    try {
+      const now = Date.now();
+      const valid: Record<string, { key: string; expiresAt: number }> = {};
+      this.pendingPostKeys.forEach((val, sig) => {
+        if (val && val.expiresAt > now) {
+          valid[sig] = val;
+        }
+      });
+      sessionStorage.setItem(this.pendingKeysStorageKey, JSON.stringify(valid));
+    } catch (_) {}
+  }
+
+  private loadPendingKeysFromStorage(): void {
+    try {
+      if (this.pendingPostKeys.size > 0) return;
+      const raw = sessionStorage.getItem(this.pendingKeysStorageKey);
+      if (!raw) return;
+      const parsed = JSON.parse(raw);
+      const now = Date.now();
+      Object.keys(parsed || {}).forEach((sig) => {
+        const entry = parsed[sig];
+        if (entry?.key && entry?.expiresAt > now) {
+          this.pendingPostKeys.set(sig, entry);
+        }
+      });
+    } catch (_) {}
+  }
+
+  private getOrCreatePostIdempotencyKey(signature: string): string {
+    this.loadPendingKeysFromStorage();
+    const now = Date.now();
+    const existing = this.pendingPostKeys.get(signature);
+    if (existing && existing.expiresAt > now) {
+      return existing.key;
+    }
+    const key = this.generateUuid();
+    this.pendingPostKeys.set(signature, { key, expiresAt: now + this.idempotencyTtlMs });
+    this.syncPendingKeysToStorage();
+    return key;
+  }
+
+  private clearPendingPostKey(signature: string): void {
+    if (this.pendingPostKeys.delete(signature)) {
+      this.syncPendingKeysToStorage();
+    }
+  }
+
   intercept(
     request: HttpRequest<unknown>,
     next: HttpHandler
@@ -145,7 +232,9 @@ export class AuthInterceptor implements HttpInterceptor {
     const isShopAdminListCall = request.url.includes('/api/shops/admin/all');
     const isShopRequiredRequest = this.requiresShopContext(request.url);
     const isSuperAdminWithoutShop = userRole === 'SUPER_ADMIN' && !activeShopId;
-    const isReadOnlyRequest = this.readOnlyMethods.includes((request.method || '').toUpperCase());
+    const method = (request.method || '').toUpperCase();
+    const isReadOnlyRequest = this.readOnlyMethods.includes(method);
+    const isAuthCall = request.url.includes('/api/auth/') || request.url.includes('/api/users/login');
 
     if (isSuperAdminWithoutShop && isShopRequiredRequest && !isShopAdminListCall && !isReadOnlyRequest) {
       this.showShopRequiredWarning();
@@ -171,13 +260,68 @@ export class AuthInterceptor implements HttpInterceptor {
       headers['x-shop-id'] = activeShopId;
     }
 
+    let requestSignature = '';
+    if (this.mutatingMethods.includes(method) && !isAuthCall) {
+      requestSignature = `${method}|${request.urlWithParams}|${activeShopId || 'global'}|${this.stableSerialize(request.body)}`;
+
+      if (this.inFlightSignatures.has(requestSignature)) {
+        const msg = 'Entry abhi process ho rahi hai, please dobara click na karein.';
+        this.showFriendlyError(msg);
+        return throwError(
+          () =>
+            new HttpErrorResponse({
+              status: 429,
+              statusText: 'Duplicate In-Flight',
+              url: request.url,
+              error: {
+                success: false,
+                message: msg,
+              },
+            }),
+        );
+      }
+
+      this.inFlightSignatures.add(requestSignature);
+
+      if (method === 'POST' && !request.headers.has('X-Idempotency-Key')) {
+        headers['X-Idempotency-Key'] = this.getOrCreatePostIdempotencyKey(requestSignature);
+      }
+    }
+
     const modifiedRequest = request.clone({
       setHeaders: headers,
     });
 
     return next.handle(modifiedRequest).pipe(
+      tap((event: HttpEvent<unknown>) => {
+        if (event instanceof HttpResponse && event.status >= 200 && event.status < 300) {
+          if (method === 'POST' && requestSignature) {
+            this.clearPendingPostKey(requestSignature);
+          }
+        }
+      }),
       catchError((err: HttpErrorResponse) => {
         const isLoginCall = request.url.includes('/api/auth/login');
+
+        if (method === 'POST' && requestSignature) {
+          const isRetryableNetworkFailure =
+            err.status === 0 ||
+            err.status === 408 ||
+            err.status === 502 ||
+            err.status === 503 ||
+            err.status === 504 ||
+            err?.error?.retrySameKey === true;
+
+          if (isRetryableNetworkFailure) {
+            const existing = this.pendingPostKeys.get(requestSignature);
+            if (existing) {
+              existing.expiresAt = Date.now() + this.idempotencyTtlMs;
+              this.syncPendingKeysToStorage();
+            }
+          } else {
+            this.clearPendingPostKey(requestSignature);
+          }
+        }
 
         if (err.status === 401 && !isLoginCall) {
           this.showFriendlyError(this.extractFriendlyMessage(err));
@@ -195,7 +339,12 @@ export class AuthInterceptor implements HttpInterceptor {
           this.showFriendlyError(this.extractFriendlyMessage(err));
         }
         return throwError(() => err);
-      })
+      }),
+      finalize(() => {
+        if (requestSignature) {
+          this.inFlightSignatures.delete(requestSignature);
+        }
+      }),
     );
   }
 }

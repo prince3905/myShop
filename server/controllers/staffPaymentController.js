@@ -91,6 +91,32 @@ exports.createStaffPayment = async (req, res) => {
       return res.status(400).json({ success: false, message: "Amount must be greater than 0" });
     }
 
+    if (req.body?.allowDuplicate !== true) {
+      const cooldownSince = new Date(Date.now() - 2 * 60 * 1000);
+      const dayStart = startOfDay(entryDate);
+      const dayEnd = endOfDay(entryDate);
+      const recentDuplicate = await StaffPayment.findOne({
+        shop: req.shopId,
+        staff: staff._id,
+        entryDate: { $gte: dayStart, $lte: dayEnd },
+        entryType: payload.entryType,
+        amount: payload.amount,
+        paymentMethod: payload.paymentMethod,
+        isDeleted: { $ne: true },
+        createdAt: { $gte: cooldownSince },
+      })
+        .select("_id amount entryType createdAt")
+        .lean();
+
+      if (recentDuplicate) {
+        return res.status(409).json({
+          success: false,
+          code: "RECENT_DUPLICATE_PAYMENT",
+          message: `${staff.name} ke liye ₹${payload.amount} ki same ${payload.entryType} entry abhi thodi der pehle save hui hai!`,
+        });
+      }
+    }
+
     const created = await StaffPayment.create(payload);
     const payment = await StaffPayment.findById(created._id)
       .populate("staff", "name phone workType rateType rate active")

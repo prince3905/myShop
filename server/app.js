@@ -36,6 +36,7 @@ const isDevelopment = `${process.env.NODE_ENV || "development"}` !== "production
 
 // Import rate limiters
 const { authRateLimit, salesRateLimit, userRateLimit, customerRateLimit, generalRateLimit } = require("./middleware/rateLimiter");
+const { idempotencyGuard } = require("./middleware/idempotency");
 
 const shopRouter = require("./routes/shopRoutes");
 const shopSyncRoutes = require("./routes/shopSyncRoutes");
@@ -110,6 +111,7 @@ app.use(
 
 app.use(express.json({ limit: "1mb" }));
 app.use(express.urlencoded({ extended: false, limit: "1mb" }));
+app.use(idempotencyGuard);
 app.use("/api/auth/login", authRateLimit);
 app.use("/api/auth/register", authRateLimit);
 app.use("/api/users/login", authRateLimit);
