@@ -103,7 +103,7 @@ const paymentBreakdownItemSchema = new mongoose.Schema(
   {
     method: {
       type: String,
-      enum: ["CASH", "UPI", "CARD", "BANK", "ONLINE", "CREDIT"],
+      enum: ["CASH", "UPI", "CARD", "BANK", "ONLINE", "CHEQUE", "CREDIT"],
       required: true,
     },
     amount: {
@@ -170,7 +170,7 @@ const saleSchema = new mongoose.Schema(
 
     paymentMethod: {
       type: String,
-      enum: ["CASH", "UPI", "CARD", "BANK", "ONLINE", "CREDIT", "SPLIT"],
+      enum: ["CASH", "UPI", "CARD", "BANK", "ONLINE", "CHEQUE", "CREDIT", "SPLIT"],
       default: "CASH",
     },
 

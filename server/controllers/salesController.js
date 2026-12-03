@@ -129,6 +129,44 @@ exports.getZReport = async (req, res) => {
 const ALLOWED_REFUND_METHODS = new Set(["CASH", "BANK", "ONLINE", "UPI", "CARD", "STORE_CREDIT"]);
 const ALLOWED_PAYMENT_METHODS = new Set(["CASH", "BANK", "ONLINE", "UPI", "CARD", "CHEQUE"]);
 const ALLOWED_SALE_PAYMENT_METHODS = new Set(["CASH", "UPI", "CARD", "BANK", "ONLINE", "CREDIT", "SPLIT"]);
+
+const normalizeCollectionSplitPayments = (rows = []) => {
+  const byMethod = new Map();
+  (Array.isArray(rows) ? rows : []).forEach((row) => {
+    const method = `${row?.method || ""}`.trim().toUpperCase();
+    const amount = roundAmount(Math.max(0, Number(row?.amount || 0)));
+    if (!ALLOWED_PAYMENT_METHODS.has(method) || amount <= 0) {
+      return;
+    }
+    byMethod.set(method, roundAmount((byMethod.get(method) || 0) + amount));
+  });
+  return Array.from(byMethod.entries()).map(([method, amount]) => ({ method, amount }));
+};
+
+const mergeSalePaymentBreakdown = ({ existingBreakdown = [], existingMethod = "CASH", existingPaid = 0, newRows = [] }) => {
+  const totalsByMethod = new Map();
+  const baseRows = Array.isArray(existingBreakdown) && existingBreakdown.length > 0
+    ? existingBreakdown
+    : (Number(existingPaid || 0) > 0 && ALLOWED_PAYMENT_METHODS.has(`${existingMethod || ""}`.trim().toUpperCase())
+        ? [{ method: `${existingMethod}`.trim().toUpperCase(), amount: Number(existingPaid || 0) }]
+        : []);
+
+  baseRows.forEach((row) => {
+    const method = `${row?.method || ""}`.trim().toUpperCase();
+    const amount = roundAmount(Math.max(0, Number(row?.amount || 0)));
+    if (!method || amount <= 0) return;
+    totalsByMethod.set(method, roundAmount((totalsByMethod.get(method) || 0) + amount));
+  });
+
+  newRows.forEach((row) => {
+    const method = `${row?.method || ""}`.trim().toUpperCase();
+    const amount = roundAmount(Math.max(0, Number(row?.amount || 0)));
+    if (!method || amount <= 0) return;
+    totalsByMethod.set(method, roundAmount((totalsByMethod.get(method) || 0) + amount));
+  });
+
+  return Array.from(totalsByMethod.entries()).map(([method, amount]) => ({ method, amount }));
+};
 const canViewSensitiveFinancials = (req) =>
   ["SUPER_ADMIN", "ADMIN"].includes(`${req.user?.role || ""}`);
 
@@ -590,15 +628,6 @@ exports.createSale = async (req, res) => {
       return res.status(400).json({
         success: false,
         message: "Paid amount plus wallet amount cannot be greater than net bill amount",
-      });
-    }
-    if (
-      hasSplitPayments &&
-      Math.abs(roundAmount(safePaidAmount + safeWalletUsedAmount) - roundAmount(totalAmount)) > 0.01
-    ) {
-      return res.status(400).json({
-        success: false,
-        message: "Split payment plus wallet must settle the full bill amount",
       });
     }
 
@@ -1120,68 +1149,131 @@ exports.collectSalePayment = async (req, res) => {
       return res.status(409).json({ success: false, message: "No outstanding due for this sale" });
     }
 
-    const amount = Math.max(0, Number(req.body?.amount || 0));
+    const rawSplitRows = Array.isArray(req.body?.splitPayments) ? req.body.splitPayments : [];
+    const hasSplitRequest = rawSplitRows.length > 0;
+    let paymentRows = [];
+
+    if (hasSplitRequest) {
+      for (const row of rawSplitRows) {
+        const amt = roundAmount(Math.max(0, Number(row?.amount || 0)));
+        if (amt > 0 && !ALLOWED_PAYMENT_METHODS.has(`${row?.method || ""}`.trim().toUpperCase())) {
+          return res.status(400).json({ success: false, message: `Invalid split payment method: ${row?.method || ""}` });
+        }
+      }
+      paymentRows = normalizeCollectionSplitPayments(rawSplitRows);
+      if (paymentRows.length === 0) {
+        return res.status(400).json({ success: false, message: "Enter valid split payment amount greater than 0" });
+      }
+    } else {
+      const singleMethod = `${req.body?.paymentMethod || "CASH"}`.trim().toUpperCase();
+      if (!ALLOWED_PAYMENT_METHODS.has(singleMethod)) {
+        return res.status(400).json({ success: false, message: "Invalid payment method" });
+      }
+      const singleAmount = roundAmount(Math.max(0, Number(req.body?.amount || 0)));
+      if (singleAmount <= 0) {
+        return res.status(400).json({ success: false, message: "Payment amount must be greater than 0" });
+      }
+      paymentRows = [{ method: singleMethod, amount: singleAmount }];
+    }
+
+    const amount = roundAmount(paymentRows.reduce((sum, row) => sum + Number(row.amount || 0), 0));
     if (amount <= 0) {
       return res.status(400).json({ success: false, message: "Payment amount must be greater than 0" });
     }
-    if (amount > currentDue) {
+    if (amount > currentDue + 0.01) {
       return res.status(400).json({
         success: false,
-        message: `Payment amount cannot exceed due ${currentDue.toFixed(2)}`,
+        message: `Payment amount (${amount.toFixed(2)}) cannot exceed due ${currentDue.toFixed(2)}`,
       });
     }
+    const collectedTotal = Math.min(amount, currentDue);
 
-    const paymentMethod = `${req.body?.paymentMethod || "CASH"}`.trim().toUpperCase();
-    if (!ALLOWED_PAYMENT_METHODS.has(paymentMethod)) {
-      return res.status(400).json({ success: false, message: "Invalid payment method" });
+    // Recent duplicate guard (if request submitted without idempotency key within 60 seconds)
+    const idempotencyWindow = new Date(Date.now() - 60 * 1000);
+    for (const row of paymentRows) {
+      const recentPayment = await SaleLedger.findOne({
+        shop: req.shopId,
+        sale: sale._id,
+        type: "payment",
+        amount: row.amount,
+        paymentMethod: row.method,
+        createdAt: { $gte: idempotencyWindow },
+      });
+      if (recentPayment) {
+        return res.status(409).json({
+          success: false,
+          message: `Duplicate payment detected. ${row.method} ₹${row.amount.toFixed(2)} abhi thodi der pehle record ho chuka hai.`,
+        });
+      }
     }
 
-    // IDEMPOTENCY CHECK: Prevent duplicate payments with same amount & method
-    // Check if a similar payment was already made recently (within last 5 minutes)
-    const idempotencyWindow = new Date(Date.now() - 5 * 60 * 1000); // 5 minutes
-    const recentPayment = await SaleLedger.findOne({
-      shop: req.shopId,
-      sale: sale._id,
-      type: "payment",
-      amount,
-      paymentMethod,
-      createdAt: { $gte: idempotencyWindow },
+    const nextPaidAmount = roundAmount(Number(sale.paidAmount || 0) + collectedTotal);
+    const nextDueAmount = getSaleCollectibleDue({
+      totalAmount: sale.totalAmount,
+      returnedAmount: sale.returnedAmount,
+      paidAmount: nextPaidAmount,
+      walletUsedAmount: sale.walletUsedAmount,
     });
 
-    if (recentPayment) {
-      return res.status(409).json({
-        success: false,
-        message: `Duplicate payment detected. A payment of ${amount.toFixed(2)} via ${paymentMethod} was already recorded recently.`,
-        existingPayment: {
-          id: recentPayment._id,
-          timestamp: recentPayment.createdAt,
-          note: recentPayment.note,
+    const mergedBreakdown = mergeSalePaymentBreakdown({
+      existingBreakdown: sale.paymentBreakdown || [],
+      existingMethod: sale.paymentMethod || "CASH",
+      existingPaid: sale.paidAmount || 0,
+      newRows: paymentRows,
+    });
+
+    const resolvedPaymentMethod =
+      mergedBreakdown.length > 1
+        ? "SPLIT"
+        : (mergedBreakdown[0]?.method || paymentRows[0]?.method || sale.paymentMethod || "CASH");
+
+    const customNote = `${req.body?.note || ""}`.trim();
+    const mongooseSession = await mongoose.startSession();
+    mongooseSession.startTransaction();
+
+    let updatedSale = null;
+    try {
+      updatedSale = await Sale.findOneAndUpdate(
+        { _id: sale._id, shop: req.shopId },
+        {
+          $set: {
+            paidAmount: nextPaidAmount,
+            dueAmount: nextDueAmount,
+            paymentMethod: resolvedPaymentMethod,
+            paymentBreakdown: mergedBreakdown,
+          },
         },
-      });
+        { new: true, session: mongooseSession },
+      );
+
+      for (const row of paymentRows) {
+        await createSaleLedgerEntry({
+          shop: req.shopId,
+          sale: sale._id,
+          customer: sale.customer,
+          customerName: sale.customerName,
+          type: "payment",
+          amount: row.amount,
+          paymentMethod: row.method,
+          referenceId: sale._id,
+          note:
+            customNote ||
+            `Due collected (${row.method}) ${sale.invoiceNo || sale._id}`,
+          createdBy: req.user?._id,
+          session: mongooseSession,
+        });
+      }
+
+      await mongooseSession.commitTransaction();
+    } catch (txError) {
+      await mongooseSession.abortTransaction();
+      throw txError;
+    } finally {
+      await mongooseSession.endSession();
     }
 
-    sale.paidAmount = roundAmount(Number(sale.paidAmount || 0) + amount);
-    sale.dueAmount = getSaleCollectibleDue(sale);
-    await sale.save();
-
-    await createSaleLedgerEntry({
-      shop: req.shopId,
-      sale: sale._id,
-      customer: sale.customer,
-      customerName: sale.customerName,
-      type: "payment",
-      amount,
-      paymentMethod,
-      referenceId: sale._id,
-      note:
-        `${req.body?.note || ""}`.trim() ||
-        `Additional payment (${paymentMethod}) ${sale.invoiceNo || sale._id}`,
-      createdBy: req.user?._id,
-    });
-
-    // Debounced customer snapshot sync (batches multiple payment calls per customer)
     if (sale.customer) {
-      syncCustomerAccountSnapshotDebounced({
+      await syncCustomerAccountSnapshot({
         shopId: req.shopId,
         customerId: sale.customer,
       });
@@ -1189,11 +1281,14 @@ exports.collectSalePayment = async (req, res) => {
 
     return res.status(200).json({
       success: true,
-      message: "Payment collected successfully",
-      data: sale,
+      message:
+        paymentRows.length > 1
+          ? `Split payment (₹${collectedTotal.toFixed(2)}) collected successfully`
+          : "Payment collected successfully",
+      data: updatedSale,
     });
   } catch (error) {
-    logger.error("Error collecting sale payment", { message: error.message });
+    logger.error("Error collecting sale payment", { message: error.message, stack: error.stack });
     return res.status(500).json({
       success: false,
       message: "Error collecting payment. Please try again.",
@@ -2324,15 +2419,58 @@ exports.updateSale = async (req, res) => {
       }
     }
 
+    // Normalize items so required `item` (Product ObjectId) and `total` are always stored safely
+    const variationIdsForEdit = [...new Set(
+      (items || [])
+        .map((it) => `${it?.variationId || ""}`.trim())
+        .filter((vid) => mongoose.Types.ObjectId.isValid(vid)),
+    )];
+    const variationDocsForEdit = variationIdsForEdit.length
+      ? await ProductVariation.find({ _id: { $in: variationIdsForEdit } }).select("_id product sku sellingPrice costPrice").lean()
+      : [];
+    const variationEditMap = new Map(variationDocsForEdit.map((v) => [`${v._id}`, v]));
+
+    const normalizedEditItems = (items || []).map((it) => {
+      const qty = Math.max(1, Number(it?.quantity || 1));
+      const unitSelling = roundAmount(Math.max(0, Number(it?.sellingPrice ?? it?.purchasePrice ?? 0)));
+      const unitPurchase = roundAmount(Math.max(0, Number(it?.purchasePrice ?? unitSelling)));
+      const varDoc = it?.variationId ? variationEditMap.get(`${it.variationId}`) : null;
+      const existingMatchingItem = (existingSale.items || []).find(
+        (ex) => it?.variationId && `${ex.variationId || ""}` === `${it.variationId}`,
+      );
+      const resolvedItemId = it?.item || it?.productId || varDoc?.product || existingMatchingItem?.item || undefined;
+
+      return {
+        ...it,
+        ...(resolvedItemId ? { item: resolvedItemId } : {}),
+        variationId: it?.variationId || existingMatchingItem?.variationId || undefined,
+        variationSku: it?.variationSku || it?.variations || varDoc?.sku || existingMatchingItem?.variationSku || "",
+        quantity: qty,
+        purchasePrice: unitPurchase,
+        sellingPrice: unitSelling,
+        discount: Math.max(0, Number(it?.discount || 0)),
+        discountType: it?.discountType || "FLAT",
+        total: roundAmount(qty * unitSelling),
+        returnedQuantity: Number(it?.returnedQuantity ?? existingMatchingItem?.returnedQuantity ?? 0),
+      };
+    });
+
     // Calculate totals - use sellingPrice for actual amount customer paid
-    const itemTotal = items.reduce(
-      (sum, it) => sum + Number(it.quantity || 0) * Number(it.sellingPrice || it.purchasePrice || 0),
-      0
+    const itemTotal = roundAmount(
+      normalizedEditItems.reduce((sum, it) => sum + Number(it.total || 0), 0),
     );
-    const netAmount = itemTotal - Number(billDiscount || 0);
+    const safeBillDiscount = Math.max(0, roundAmount(Number(billDiscount || 0)));
+    const netAmount = Math.max(0, roundAmount(itemTotal - safeBillDiscount));
     const returnedAmount = Number(existingSale.returnedAmount || 0);
     const netPayable = Math.max(0, roundAmount(netAmount - returnedAmount));
-    const dueAmount = Math.max(0, roundAmount(netPayable - Number(paidAmount || 0) - Number(walletUsedAmount || 0)));
+
+    const normalizedEditSplitPayments = normalizeSplitPayments(splitPayments);
+    const hasEditSplitPayments = normalizedEditSplitPayments.length > 0;
+    const effectivePaidAmount = hasEditSplitPayments
+      ? roundAmount(normalizedEditSplitPayments.reduce((sum, row) => sum + Number(row.amount || 0), 0))
+      : Math.max(0, roundAmount(Number(paidAmount || 0)));
+    const safeEditWallet = Math.max(0, roundAmount(Number(walletUsedAmount || 0)));
+    const dueAmount = Math.max(0, roundAmount(netPayable - effectivePaidAmount - safeEditWallet));
 
     // Determine customer
     let customerDoc = null;
@@ -2345,26 +2483,30 @@ exports.updateSale = async (req, res) => {
     }
 
     const customerNameTrimmed = `${customerName || ""}`.trim() || "Walk-in";
-    const paymentMethodFinal = Array.isArray(splitPayments) && splitPayments.length > 0 
-      ? "SPLIT" 
-      : paymentMethod;
+    const paymentMethodFinal = hasEditSplitPayments
+      ? (new Set(normalizedEditSplitPayments.map((r) => r.method)).size === 1
+          ? normalizedEditSplitPayments[0].method
+          : "SPLIT")
+      : (`${paymentMethod || "CASH"}`.trim().toUpperCase());
 
     // === UPDATE SALE RECORD ===
     const updateData = {
       customer: customerDoc?._id || null,
       customerName: customerNameTrimmed,
-      customerPhone: customerPhone || "",
-      customerAddress: customerAddress || "",
-      items,
-      itemTotal,
-      billDiscount: Number(billDiscount || 0),
-      totalAmount: itemTotal,
-      netAmount,
-      paidAmount: Number(paidAmount || 0),
-      walletUsedAmount: Number(walletUsedAmount || 0),
+      items: normalizedEditItems,
+      totalQuantity: normalizedEditItems.reduce((sum, it) => sum + Number(it.quantity || 0), 0),
+      subTotal: itemTotal,
+      billDiscount: safeBillDiscount,
+      totalAmount: netAmount,
+      paidAmount: effectivePaidAmount,
+      walletUsedAmount: safeEditWallet,
       dueAmount,
       paymentMethod: paymentMethodFinal,
-      splitPayments,
+      paymentBreakdown: hasEditSplitPayments
+        ? normalizedEditSplitPayments
+        : (effectivePaidAmount > 0 && ALLOWED_PAYMENT_METHODS.has(paymentMethodFinal)
+            ? [{ method: paymentMethodFinal, amount: effectivePaidAmount }]
+            : []),
     };
 
     if (createdAt) {
@@ -2384,23 +2526,40 @@ exports.updateSale = async (req, res) => {
         customer: customerDoc?._id || null,
         customerName: customerNameTrimmed,
         amount: netAmount,
-        paidAmount: Number(paidAmount || 0),
-        walletUsedAmount: Number(walletUsedAmount || 0),
-        dueAmount,
-        paymentMethod: paymentMethodFinal,
+        paymentMethod: paymentMethodFinal === "SPLIT" ? undefined : paymentMethodFinal,
         type: "sale",
         referenceId: existingSale._id,
         note: `Sale edited: ${existingSale.invoiceNo}`,
-        splitPayments,
         createdBy: req.user?._id,
       });
+
+      if (effectivePaidAmount > 0) {
+        const paymentRowsForLedger = hasEditSplitPayments
+          ? normalizedEditSplitPayments
+          : [{ method: ALLOWED_PAYMENT_METHODS.has(paymentMethodFinal) ? paymentMethodFinal : "CASH", amount: effectivePaidAmount }];
+
+        for (const pRow of paymentRowsForLedger) {
+          await createSaleLedgerEntry({
+            shop: req.shopId,
+            sale: existingSale._id,
+            customer: customerDoc?._id || null,
+            customerName: customerNameTrimmed,
+            amount: pRow.amount,
+            paymentMethod: pRow.method,
+            type: "payment",
+            referenceId: existingSale._id,
+            note: `Payment on edited sale (${pRow.method}): ${existingSale.invoiceNo}`,
+            createdBy: req.user?._id,
+          });
+        }
+      }
     } catch (ledgerErr) {
       logger.error("Ledger update error (non-blocking):", ledgerErr);
     }
 
     // === UPDATE CUSTOMER ACCOUNT ===
     if (customerDoc) {
-      syncCustomerAccountSnapshot({ shopId: req.shopId, customerId: customerDoc._id });
+      await syncCustomerAccountSnapshot({ shopId: req.shopId, customerId: customerDoc._id });
     }
 
     // NOTE: Edit does NOT touch stock - only delete should restore stock

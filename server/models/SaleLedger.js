@@ -36,7 +36,7 @@ const saleLedgerSchema = new mongoose.Schema(
     },
     paymentMethod: {
       type: String,
-      enum: ["CASH", "BANK", "ONLINE", "UPI", "CARD", "CREDIT", "STORE_CREDIT"],
+      enum: ["CASH", "BANK", "ONLINE", "UPI", "CARD", "CHEQUE", "CREDIT", "STORE_CREDIT"],
     },
     balanceAfterTransaction: {
       type: Number,

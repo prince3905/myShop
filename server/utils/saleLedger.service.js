@@ -33,14 +33,20 @@ exports.createSaleLedgerEntry = async ({
   const safeAmount = Math.max(0, Number(amount || 0));
   if (safeAmount <= 0) return null;
 
-  const lastEntry = await SaleLedger.findOne({ shop, sale }).sort({ createdAt: -1, _id: -1 });
+  const lastEntry = await SaleLedger.findOne({ shop, sale })
+    .sort({ createdAt: -1, _id: -1 })
+    .session(session);
   const previousBalance = Number(lastEntry?.balanceAfterTransaction || 0);
   const delta = getDelta(type, safeAmount);
   const balanceAfter = Math.max(0, Number((previousBalance + delta).toFixed(2)));
 
-  // Assign sequence number to prevent duplicate constraint violations
-  // Count existing entries of same type for this sale to determine sequence
-  const sameTypeCount = await SaleLedger.countDocuments({ shop, sale, type }, { session });
+  // Assign monotonically increasing sequence number within this session to prevent duplicate constraint collisions
+  const lastSameType = await SaleLedger.findOne({ shop, sale, type })
+    .sort({ sequenceNo: -1, _id: -1 })
+    .select("sequenceNo")
+    .session(session)
+    .lean();
+  const nextSequenceNo = lastSameType ? Number(lastSameType.sequenceNo || 0) + 1 : 0;
 
   const ledgerCreateData = {
     shop,
@@ -54,7 +60,7 @@ exports.createSaleLedgerEntry = async ({
     referenceId,
     note,
     createdBy: createdBy || undefined,
-    sequenceNo: sameTypeCount,
+    sequenceNo: nextSequenceNo,
   };
   
   if (createdAt) {

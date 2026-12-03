@@ -273,6 +273,16 @@ export class AddSalesComponent implements OnInit, AfterViewInit, OnDestroy {
         this.Display_items = items;
         this.paidAmount = sale.paidAmount || 0;
         this.paymentMethod = sale.paymentMethod || "CASH";
+        if (Array.isArray(sale.paymentBreakdown) && sale.paymentBreakdown.length > 1) {
+          this.useSplitPayment = true;
+          this.splitPayments = sale.paymentBreakdown.map((p: any) => ({
+            method: `${p?.method || "CASH"}`.toUpperCase(),
+            amount: Number(p?.amount || 0),
+          }));
+        } else {
+          this.useSplitPayment = false;
+          this.splitPayments = [];
+        }
         this.billDiscount = sale.billDiscount || 0;
         this.originalSaleDate = sale.createdAt || sale.saleDate || "";
         
@@ -1146,9 +1156,9 @@ export class AddSalesComponent implements OnInit, AfterViewInit, OnDestroy {
     
     if (this.useSplitPayment && this.splitPayments.length > 0) {
       const totalSplitAmount = Number(this.getSplitPaymentTotal().toFixed(2));
-      const expectedSplitAmount = Number(Math.max(0, net - walletUsedAmount).toFixed(2));
-      if (Math.abs(totalSplitAmount - expectedSplitAmount) > 0.01) {
-        this.snackBar.open("Split payment total must match remaining bill after wallet use", "Close", { duration: 2500 });
+      const maxSplitAllowed = Number(Math.max(0, net - walletUsedAmount).toFixed(2));
+      if (totalSplitAmount > maxSplitAllowed + 0.01) {
+        this.snackBar.open("Split payment total cannot exceed remaining bill after wallet use", "Close", { duration: 2500 });
         return;
       }
       finalPaymentMethod = this.getResolvedSalePaymentMethod();
@@ -1386,26 +1396,16 @@ export class AddSalesComponent implements OnInit, AfterViewInit, OnDestroy {
 
   private normalizeSplitPayments(): void {
     const net = this.getRemainingForSplitRows();
-    const normalized = this.splitPayments.map((sp: any) => ({
-      method: sp?.method || "CASH",
-      amount: Math.max(0, Number(sp?.amount || 0)),
-    }));
-    let remaining = net;
-    normalized.forEach((sp: any, index: number) => {
-      if (index === normalized.length - 1) {
-        this.splitPayments[index] = {
-          ...this.splitPayments[index],
-          method: sp.method,
-          amount: Math.max(0, remaining),
-        };
-        return;
-      }
-      const safeAmount = Math.min(sp.amount, Math.max(0, remaining));
-      remaining -= safeAmount;
-      this.splitPayments[index] = {
-        ...this.splitPayments[index],
-        method: sp.method,
-        amount: safeAmount,
+    let remaining = Math.max(0, net);
+    this.splitPayments = (this.splitPayments || []).map((sp: any) => {
+      const method = `${sp?.method || "CASH"}`.trim().toUpperCase();
+      const rawAmount = Math.max(0, Number(sp?.amount || 0));
+      const clampedAmount = Number(Math.min(rawAmount, remaining).toFixed(2));
+      remaining = Number(Math.max(0, remaining - clampedAmount).toFixed(2));
+      return {
+        ...sp,
+        method,
+        amount: clampedAmount,
       };
     });
     this.paidAmount = this.getSplitPaymentTotal();

@@ -424,8 +424,12 @@
             </div>
 
             <div class="split-payment-summary">
-              <span>Total Split</span>
+              <span>Total Split Paid</span>
               <strong>{{ getSplitPaymentTotal() | currency:'INR':'symbol':'1.2-2' }}</strong>
+            </div>
+            <div class="split-payment-summary" *ngIf="getDueAmount() > 0" style="color: #b45309; margin-top: 4px;">
+              <span>Balance Due</span>
+              <strong>{{ getDueAmount() | currency:'INR':'symbol':'1.2-2' }}</strong>
             </div>
 
             <div class="qr-payment-card" *ngIf="getQrPayableAmount() > 0">

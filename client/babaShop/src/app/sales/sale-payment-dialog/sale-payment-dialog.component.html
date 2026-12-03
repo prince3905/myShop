@@ -1,16 +1,50 @@
 <h2 mat-dialog-title>Collect Payment</h2>
 
 <mat-dialog-content>
-  <div class="meta">
-    <div>Invoice: <strong>{{ data?.sale?.invoiceNo || data?.sale?._id }}</strong></div>
-    <div>Customer: <strong>{{ data?.sale?.customerName || 'Walk-in' }}</strong></div>
-    <div>Outstanding Due: <strong>Rs {{ dueAmount | number:'1.2-2' }}</strong></div>
+  <div class="meta-card">
+    <div class="meta-row">
+      <span>Invoice: <strong>{{ data?.sale?.invoiceNo || data?.sale?._id }}</strong></span>
+      <span>Customer: <strong>{{ data?.sale?.customerName || 'Walk-in' }}</strong></span>
+    </div>
+    <div class="meta-due-row">
+      <span>Outstanding Due</span>
+      <strong>₹{{ dueAmount | number:'1.2-2' }}</strong>
+    </div>
   </div>
 
-  <form [formGroup]="form" class="form-wrap">
+  <div class="mode-switch">
+    <button
+      type="button"
+      class="mode-btn"
+      [class.active]="!useSplit"
+      (click)="setMode(false)">
+      <mat-icon>payments</mat-icon>
+      Single Payment
+    </button>
+    <button
+      type="button"
+      class="mode-btn split-btn"
+      [class.active]="useSplit"
+      (click)="setMode(true)">
+      <mat-icon>call_split</mat-icon>
+      Split (Cash + Online)
+    </button>
+  </div>
+
+  <!-- Single Mode -->
+  <form [formGroup]="form" class="form-wrap" *ngIf="!useSplit">
     <mat-form-field appearance="outline">
-      <mat-label>Amount</mat-label>
+      <mat-label>Amount (₹)</mat-label>
       <input matInput type="number" formControlName="amount" min="0.01" [max]="dueAmount" />
+      <button
+        *ngIf="form.value?.amount !== dueAmount"
+        mat-button
+        matSuffix
+        type="button"
+        class="fill-chip-btn"
+        (click)="setFullSingleAmount()">
+        Full
+      </button>
     </mat-form-field>
 
     <mat-form-field appearance="outline">
@@ -19,17 +53,86 @@
         <mat-option *ngFor="let method of methods" [value]="method">{{ method }}</mat-option>
       </mat-select>
     </mat-form-field>
+  </form>
 
+  <!-- Split Mode -->
+  <div class="split-box" *ngIf="useSplit">
+    <div class="split-header">
+      <span>Cash aur Online alag-alag dalein:</span>
+      <button type="button" mat-stroked-button class="add-row-btn" (click)="addSplitRow()">
+        <mat-icon>add</mat-icon> Add Method
+      </button>
+    </div>
+
+    <div class="split-row" *ngFor="let row of splitRows; let i = index">
+      <mat-form-field appearance="outline" class="method-col">
+        <mat-label>Method</mat-label>
+        <mat-select [(ngModel)]="row.method" [ngModelOptions]="{standalone: true}">
+          <mat-option *ngFor="let method of methods" [value]="method">{{ method }}</mat-option>
+        </mat-select>
+      </mat-form-field>
+
+      <mat-form-field appearance="outline" class="amt-col">
+        <mat-label>Amount (₹)</mat-label>
+        <input matInput type="number" min="0" [max]="dueAmount" [(ngModel)]="row.amount" [ngModelOptions]="{standalone: true}" />
+        <button
+          mat-button
+          matSuffix
+          type="button"
+          class="fill-chip-btn"
+          title="Fill remaining due in this method"
+          (click)="fillRemainingInRow(i)">
+          Rest
+        </button>
+      </mat-form-field>
+
+      <button
+        type="button"
+        mat-icon-button
+        color="warn"
+        [disabled]="splitRows.length <= 1"
+        (click)="removeSplitRow(i)">
+        <mat-icon>delete</mat-icon>
+      </button>
+    </div>
+
+    <div class="split-breakdown-bar">
+      <span>Cash: <strong>₹{{ getSplitCashTotal() | number:'1.2-2' }}</strong></span>
+      <span>Online/Other: <strong>₹{{ getSplitOnlineTotal() | number:'1.2-2' }}</strong></span>
+    </div>
+  </div>
+
+  <!-- Live Settlement Summary -->
+  <div class="summary-bar" [class.over]="getEffectivePayTotal() > dueAmount + 0.01" [class.clear]="getRemainingDueAfterPayment() === 0 && getEffectivePayTotal() > 0">
+    <div>
+      <small>Total Paying Now</small>
+      <strong>₹{{ getEffectivePayTotal() | number:'1.2-2' }}</strong>
+    </div>
+    <div>
+      <small>Remaining Due</small>
+      <strong>
+        ₹{{ getRemainingDueAfterPayment() | number:'1.2-2' }}
+        <span *ngIf="getRemainingDueAfterPayment() === 0 && getEffectivePayTotal() > 0" class="clear-badge">✓ FULL CLEAR</span>
+      </strong>
+    </div>
+  </div>
+
+  <form [formGroup]="form" class="note-wrap">
     <mat-form-field appearance="outline" class="full">
       <mat-label>Note (optional)</mat-label>
-      <input matInput formControlName="note" />
+      <input matInput formControlName="note" placeholder="e.g. Cash + PhonePe settled" />
     </mat-form-field>
   </form>
 </mat-dialog-content>
 
 <mat-dialog-actions align="end">
-  <button mat-button type="button" mat-dialog-close>Cancel</button>
-  <button mat-flat-button color="primary" type="button" [disabled]="saving" (click)="submit()">
-    {{ saving ? "Saving..." : "Collect Payment" }}
+  <button mat-button type="button" mat-dialog-close [disabled]="saving">Cancel</button>
+  <button
+    mat-flat-button
+    color="primary"
+    type="button"
+    [disabled]="saving || getEffectivePayTotal() <= 0 || getEffectivePayTotal() > dueAmount + 0.01"
+    (click)="submit()">
+    {{ saving ? "Saving..." : "Collect ₹" + (getEffectivePayTotal() | number:'1.0-2') }}
   </button>
 </mat-dialog-actions>
