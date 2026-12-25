@@ -174,9 +174,9 @@
           {{ getMaterialPreview(row) }}
         </div>
 
-        <!-- Financial Summary Box (Piece Rate, Worker Pay, Cost/Piece, Total Batch Cost, Selling Price, Margin) -->
-        <div class="cost-section-v2" *ngIf="canViewSensitivePricing && getFinancialSummary(row) as fin" style="background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 10px; padding: 12px; margin: 10px 0;">
-          <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 8px; font-size: 12px;">
+        <!-- Financial Summary & Complete Per-Piece Cost Breakdown -->
+        <div class="cost-section-v2" *ngIf="canViewSensitivePricing && getFinancialSummary(row) as fin" style="background: #f8fafc; border: 1px solid #cbd5e1; border-radius: 12px; padding: 12px; margin: 10px 0;">
+          <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: 8px; font-size: 12px; margin-bottom: 10px;">
             <div>
               <span style="color: #64748b; display: block; font-size: 11px;">Worker Piece Rate</span>
               <strong style="color: #0f172a;">₹{{ fin.pieceRate | number: '1.0-2' }}/{{ fin.unit }}</strong>
@@ -186,8 +186,8 @@
               <strong style="color: #16a34a;">₹{{ fin.workerPay | number: '1.2-2' }}</strong>
             </div>
             <div>
-              <span style="color: #64748b; display: block; font-size: 11px;">Cost / Piece</span>
-              <strong style="color: #2563eb;">₹{{ fin.costPerPiece | number: '1.2-2' }}</strong>
+              <span style="color: #64748b; display: block; font-size: 11px;">Asli Cost / {{ fin.unit }}</span>
+              <strong style="color: #2563eb; font-size: 13px;">₹{{ fin.costPerPiece | number: '1.2-2' }}</strong>
             </div>
             <div>
               <span style="color: #64748b; display: block; font-size: 11px;">Total Batch Cost</span>
@@ -202,6 +202,49 @@
               <strong [style.color]="fin.estimatedBatchMargin >= 0 ? '#16a34a' : '#dc2626'">
                 {{ fin.estimatedBatchMargin >= 0 ? '+' : '' }}₹{{ fin.estimatedBatchMargin | number: '1.2-2' }}
               </strong>
+            </div>
+          </div>
+
+          <!-- Detailed Point-by-Point Cost Breakdown -->
+          <div class="cost-breakdown-box">
+            <div class="cb-title">📊 Cost Breakdown (1 {{ fin.unit }} par kis chij ka kitna laga)</div>
+            <div class="cb-rows">
+              <div class="cb-row" *ngFor="let m of fin.materialLines">
+                <span class="cb-label">• Material: {{ m.materialName }} <small>({{ m.qtyPerUnit | number: '1.0-3' }} {{ m.unitLabel }} × ₹{{ m.rate | number: '1.2-2' }})</small></span>
+                <strong class="cb-val">₹{{ m.costPerUnit | number: '1.2-2' }}</strong>
+              </div>
+              <div class="cb-row subtotal">
+                <span class="cb-label">Total Raw Material / {{ fin.unit }}</span>
+                <strong class="cb-val">₹{{ fin.matCostPerUnit | number: '1.2-2' }}</strong>
+              </div>
+              <div class="cb-row">
+                <span class="cb-label">• Karigar Piece Rate <small>(₹{{ fin.workerPay | number: '1.0-2' }} ÷ {{ fin.qty }} {{ fin.unit }})</small></span>
+                <strong class="cb-val">₹{{ fin.workerPayPerUnit | number: '1.2-2' }}</strong>
+              </div>
+              <div class="cb-row" *ngIf="fin.khorakiPerUnit > 0 || fin.khorakiDayTotal > 0">
+                <span class="cb-label">• Khoraki Share <small>(Us din ₹{{ fin.khorakiDayTotal | number: '1.0-0' }} ÷ {{ fin.khorakiDayUnits }} total {{ fin.unit }})</small></span>
+                <strong class="cb-val" style="color: #9333ea;">+₹{{ fin.khorakiPerUnit | number: '1.2-2' }}</strong>
+              </div>
+              <div class="cb-row" *ngIf="fin.overheadPerUnit > 0">
+                <span class="cb-label">• Factory Overhead <small>(Bijli / Welding / Paint)</small></span>
+                <strong class="cb-val" style="color: #b45309;">+₹{{ fin.overheadPerUnit | number: '1.2-2' }}</strong>
+              </div>
+              <div class="cb-row" *ngIf="fin.standardLabourPerUnit > 0">
+                <span class="cb-label">• Helper / Extra Labour</span>
+                <strong class="cb-val" style="color: #b45309;">+₹{{ fin.standardLabourPerUnit | number: '1.2-2' }}</strong>
+              </div>
+              <div class="cb-row" *ngIf="fin.wasteValuePerUnit > 0">
+                <span class="cb-label">• Waste Adjustment</span>
+                <strong class="cb-val" style="color: #b45309;">+₹{{ fin.wasteValuePerUnit | number: '1.2-2' }}</strong>
+              </div>
+              <div class="cb-row" *ngIf="fin.transportPerUnit > 0">
+                <span class="cb-label">• Dukan Push Transport <small>(₹{{ fin.transportTotal | number: '1.0-2' }} ÷ {{ fin.pushQty }} {{ fin.unit }}<span *ngIf="fin.transportNote"> · {{ fin.transportNote }}</span>)</small></span>
+                <strong class="cb-val" style="color: #0284c7;">+₹{{ fin.transportPerUnit | number: '1.2-2' }}</strong>
+              </div>
+              <div class="cb-row total">
+                <span class="cb-label">Total Asli Cost / {{ fin.unit }}</span>
+                <strong class="cb-val">₹{{ fin.costPerPiece | number: '1.2-2' }}</strong>
+              </div>
             </div>
           </div>
         </div>
@@ -225,6 +268,16 @@
             <div class="cross-shop-warning" *ngIf="isCrossShopSelection(row)" style="display:flex; align-items:center; gap:6px; background:#fef2f2; color:#b91c1c; border:1px solid #fecaca; border-radius:8px; padding:6px 10px; font-size:12px; font-weight:600; margin-bottom:8px;">
               <mat-icon style="font-size:16px; width:16px; height:16px;">warning</mat-icon>
               <span>Alag dukan selected: {{ getShopLabel(getSelectedTargetShop(row)) }}</span>
+            </div>
+            <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-bottom: 6px;">
+              <mat-form-field appearance="outline" class="full-width">
+                <mat-label>Transport / Bhaada (₹)</mat-label>
+                <input matInput type="number" min="0" [(ngModel)]="transportCostByRow[row._id]" placeholder="e.g. 300">
+              </mat-form-field>
+              <mat-form-field appearance="outline" class="full-width">
+                <mat-label>Bhaada Note</mat-label>
+                <input matInput [(ngModel)]="transportNoteByRow[row._id]" placeholder="e.g. Tempo">
+              </mat-form-field>
             </div>
             <button mat-raised-button color="warn" class="push-btn" [disabled]="actingId === row._id" (click)="pushToShop(row)">
               <mat-icon>{{ actingId === row._id ? 'hourglass_top' : 'local_shipping' }}</mat-icon>
@@ -298,6 +351,18 @@
           </div>
           <div class="ph-cost" *ngIf="canViewSensitivePricing && row.costPerUnit">
             ₹{{ row.costPerUnit | number: '1.2-2' }}/{{ row.unit || 'PCS' }}
+          </div>
+          <div class="ph-breakdown" *ngIf="canViewSensitivePricing && row.costBreakdown?.totalCostPerUnit">
+            <div>Mat ₹{{ row.costBreakdown.materialCostPerUnit | number: '1.0-2' }} + Karigar ₹{{ row.costBreakdown.workerCostPerUnit | number: '1.0-2' }}</div>
+            <div *ngIf="row.costBreakdown.khorakiPerUnit > 0">
+              + Khoraki ₹{{ row.costBreakdown.khorakiPerUnit | number: '1.2-2' }} (₹{{ row.costBreakdown.khorakiDayTotal }} ÷ {{ row.costBreakdown.khorakiDayUnits }})
+            </div>
+            <div *ngIf="(row.costBreakdown.overheadPerUnit + row.costBreakdown.standardLabourPerUnit + row.costBreakdown.wasteCostPerUnit) > 0">
+              + Extra/Overhead ₹{{ (row.costBreakdown.overheadPerUnit + row.costBreakdown.standardLabourPerUnit + row.costBreakdown.wasteCostPerUnit) | number: '1.2-2' }}
+            </div>
+            <div *ngIf="row.costBreakdown.transportPerUnit > 0">
+              + Transport ₹{{ row.costBreakdown.transportPerUnit | number: '1.2-2' }} (₹{{ row.transportCost }} ÷ {{ row.quantity }})
+            </div>
           </div>
         </div>
       </div>

@@ -19,6 +19,8 @@ export class RawMaterialPurchaseComponent implements OnInit {
     invoiceNo: "",
     purchaseDate: new Date(),
     paidAmount: 0,
+    extraCost: 0,
+    extraCostNote: "",
     paymentMethod: "CASH",
     note: "",
     items: [this.createItem()],
@@ -134,6 +136,26 @@ export class RawMaterialPurchaseComponent implements OnInit {
     }, 0);
   }
 
+  getItemTransportSharePerUnit(item: any): number {
+    const extra = Math.max(0, Number(this.purchaseForm.extraCost || 0));
+    const qty = Number(item?.quantity || 0);
+    if (extra <= 0 || qty <= 0) return 0;
+    const baseSubtotal = this.subtotalPreview;
+    const lineValue = qty * Number(item?.rate || 0);
+    let allocated = 0;
+    if (baseSubtotal > 0) {
+      allocated = (lineValue / baseSubtotal) * extra;
+    } else {
+      const totalQty = (this.purchaseForm.items || []).reduce((s, r) => s + Number(r?.quantity || 0), 0);
+      allocated = totalQty > 0 ? (qty / totalQty) * extra : 0;
+    }
+    return Number((allocated / qty).toFixed(2));
+  }
+
+  getItemLandedRatePreview(item: any): number {
+    return Number((Number(item?.rate || 0) + this.getItemTransportSharePerUnit(item)).toFixed(2));
+  }
+
   loadMasters(): void {
     this.loadingMasters = true;
     this.distributorService.getDistributor({ page: 1, perPage: 200 }).subscribe({
@@ -219,6 +241,8 @@ export class RawMaterialPurchaseComponent implements OnInit {
       invoiceNo: this.purchaseForm.invoiceNo,
       purchaseDate: this.formatDate(this.purchaseForm.purchaseDate),
       paidAmount: Number(this.purchaseForm.paidAmount || 0),
+      extraCost: Math.max(0, Number(this.purchaseForm.extraCost || 0)),
+      extraCostNote: `${this.purchaseForm.extraCostNote || ""}`.trim(),
       paymentMethod: this.purchaseForm.paymentMethod || "CASH",
       note: this.purchaseForm.note,
       items: this.purchaseForm.items.map((item) => ({
@@ -256,6 +280,8 @@ export class RawMaterialPurchaseComponent implements OnInit {
       invoiceNo: purchase?.invoiceNo || "",
       purchaseDate: purchase?.purchaseDate ? new Date(purchase.purchaseDate) : new Date(),
       paidAmount: Number(purchase?.paidAmount || 0),
+      extraCost: Number(purchase?.extraCost || 0),
+      extraCostNote: purchase?.extraCostNote || "",
       paymentMethod: purchase?.paymentMethod || "CASH",
       note: purchase?.note || "",
       items: (purchase?.items || []).map((item: any) => ({
@@ -369,6 +395,8 @@ export class RawMaterialPurchaseComponent implements OnInit {
       invoiceNo: "",
       purchaseDate: new Date(),
       paidAmount: 0,
+      extraCost: 0,
+      extraCostNote: "",
       paymentMethod: "CASH",
       note: "",
       items: [this.createItem()],

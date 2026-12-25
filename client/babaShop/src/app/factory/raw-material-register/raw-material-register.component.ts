@@ -35,8 +35,27 @@ export class RawMaterialRegisterComponent implements OnInit {
     "COLOR 8*4",
   ];
 
-  // ── Mode Tabs: 'MASTER' or 'PASSBOOK' ──
-  activeTab: "MASTER" | "PASSBOOK" = "MASTER";
+  // ── Mode Tabs: 'MASTER' | 'PASSBOOK' | 'SALES' ──
+  activeTab: "MASTER" | "PASSBOOK" | "SALES" = "MASTER";
+
+  // ── Chadra / Direct Sale State ──
+  readonly salePaymentMethods = ["CASH", "UPI", "ONLINE", "BANK", "CARD", "DUE"];
+  directSales: any[] = [];
+  directSalesTotals: any = { count: 0, totalQty: 0, totalCost: 0, totalAmount: 0, totalProfit: 0 };
+  loadingDirectSales = false;
+  savingDirectSale = false;
+  deletingSaleId: string | null = null;
+  directSaleFilterMaterialId = "";
+  directSaleForm = {
+    rawMaterialId: "",
+    saleDate: this.getTodayIstDateString(),
+    quantity: 1,
+    costRate: 0,
+    sellRate: 0,
+    paymentMethod: "CASH",
+    customerName: "",
+    note: "",
+  };
 
   // ── Chadra Passbook State ──
   passbookMaterialId: string | null = null;
@@ -116,12 +135,15 @@ export class RawMaterialRegisterComponent implements OnInit {
     this.route.queryParams.subscribe((params) => {
       if (params["tab"] === "passbook") {
         this.activeTab = "PASSBOOK";
+      } else if (params["tab"] === "sales") {
+        this.activeTab = "SALES";
       }
       if (params["materialId"]) {
         this.passbookMaterialId = params["materialId"];
       }
     });
     this.loadAll();
+    this.loadDirectSales();
   }
 
   get canManage(): boolean {
@@ -430,14 +452,166 @@ export class RawMaterialRegisterComponent implements OnInit {
   }
 
   // ── Chadra Passbook Methods ──
-  switchTab(tab: "MASTER" | "PASSBOOK", materialId?: string): void {
+  switchTab(tab: "MASTER" | "PASSBOOK" | "SALES", materialId?: string): void {
     this.activeTab = tab;
     if (tab === "PASSBOOK") {
       const targetId = materialId || this.passbookMaterialId || this.getDefaultPassbookMaterialId();
       if (targetId) {
         this.loadPassbook(targetId);
       }
+    } else if (tab === "SALES") {
+      if (materialId) {
+        this.prefillDirectSaleMaterial(materialId);
+      } else if (!this.directSaleForm.rawMaterialId && this.allMaterials.length) {
+        const defaultMat = this.allMaterials.find((m) => Number(m.currentBalanceQty || 0) > 0) || this.allMaterials[0];
+        if (defaultMat?._id) {
+          this.prefillDirectSaleMaterial(defaultMat._id);
+        }
+      }
+      this.loadDirectSales();
     }
+  }
+
+  openSellForMaterial(material: any): void {
+    if (!material?._id) return;
+    this.switchTab("SALES", material._id);
+  }
+
+  prefillDirectSaleMaterial(materialId: string): void {
+    this.directSaleForm.rawMaterialId = materialId;
+    this.onSaleMaterialChange();
+  }
+
+  onSaleMaterialChange(): void {
+    const mat = this.selectedSaleMaterial;
+    if (!mat) return;
+    const unitLabel = `${mat.unitLabel || "PCS"}`.toUpperCase();
+    const isPackUnit = ["BAG", "SET", "PACKET", "PKT", "BOX"].includes(unitLabel) && Number(mat.pcsPerPack || 0) > 0;
+    const costPerUnit = isPackUnit && Number(mat.packPrice || 0) > 0
+      ? Number(mat.packPrice)
+      : isPackUnit
+        ? Number(mat.currentRate || 0) * Number(mat.pcsPerPack || 1)
+        : Number(mat.currentRate || 0);
+    this.directSaleForm.costRate = Number(costPerUnit.toFixed(2));
+    if (!this.directSaleForm.sellRate || this.directSaleForm.sellRate <= 0) {
+      this.directSaleForm.sellRate = Number(costPerUnit.toFixed(2));
+    }
+  }
+
+  get selectedSaleMaterial(): any {
+    const source = this.allMaterials.length ? this.allMaterials : this.materials;
+    return source.find((m) => `${m._id}` === `${this.directSaleForm.rawMaterialId}`) || null;
+  }
+
+  get salePreviewTotalCost(): number {
+    return Number(((Number(this.directSaleForm.quantity) || 0) * (Number(this.directSaleForm.costRate) || 0)).toFixed(2));
+  }
+
+  get salePreviewTotalAmount(): number {
+    return Number(((Number(this.directSaleForm.quantity) || 0) * (Number(this.directSaleForm.sellRate) || 0)).toFixed(2));
+  }
+
+  get salePreviewProfit(): number {
+    return Number((this.salePreviewTotalAmount - this.salePreviewTotalCost).toFixed(2));
+  }
+
+  get salePreviewRemainingStock(): number {
+    const avail = Number(this.selectedSaleMaterial?.currentBalanceQty || 0);
+    const qty = Number(this.directSaleForm.quantity || 0);
+    return Number(Math.max(0, avail - qty).toFixed(2));
+  }
+
+  loadDirectSales(): void {
+    this.loadingDirectSales = true;
+    const params = this.directSaleFilterMaterialId ? { rawMaterial: this.directSaleFilterMaterialId } : undefined;
+    this.rawMaterialService.getDirectSales(params).subscribe({
+      next: (res: any) => {
+        this.loadingDirectSales = false;
+        this.directSales = Array.isArray(res?.sales) ? res.sales : [];
+        this.directSalesTotals = res?.totals || { count: 0, totalQty: 0, totalCost: 0, totalAmount: 0, totalProfit: 0 };
+      },
+      error: (err: any) => {
+        this.loadingDirectSales = false;
+        this.showError(err?.error?.message || "Failed to load direct sales");
+      },
+    });
+  }
+
+  submitDirectSale(form: NgForm): void {
+    if (!this.canManage || this.savingDirectSale) return;
+    if (!this.directSaleForm.rawMaterialId) {
+      this.showError("Please select material / chadra");
+      return;
+    }
+    const qty = Number(this.directSaleForm.quantity || 0);
+    if (!qty || qty <= 0) {
+      this.showError("Quantity must be greater than 0");
+      return;
+    }
+    const avail = Number(this.selectedSaleMaterial?.currentBalanceQty || 0);
+    if (qty > avail + 0.0001) {
+      this.showError(`Stock kam hai! Available: ${avail} ${this.selectedSaleMaterial?.unitLabel || "PCS"}`);
+      return;
+    }
+    if (form.invalid) return;
+
+    this.savingDirectSale = true;
+    this.rawMaterialService.createDirectSale({
+      rawMaterialId: this.directSaleForm.rawMaterialId,
+      saleDate: this.directSaleForm.saleDate || this.getTodayIstDateString(),
+      quantity: qty,
+      costRate: Number(this.directSaleForm.costRate || 0),
+      sellRate: Number(this.directSaleForm.sellRate || 0),
+      paymentMethod: this.directSaleForm.paymentMethod || "CASH",
+      customerName: (this.directSaleForm.customerName || "").trim(),
+      note: (this.directSaleForm.note || "").trim(),
+    }).subscribe({
+      next: (res: any) => {
+        this.savingDirectSale = false;
+        this.snackBar.open(res?.message || "Chadra sale recorded & stock updated", "Close", { duration: 3000 });
+        this.directSaleForm.quantity = 1;
+        this.directSaleForm.customerName = "";
+        this.directSaleForm.note = "";
+        this.loadAll();
+        this.loadDirectSales();
+        if (this.passbookMaterialId) {
+          this.loadPassbook(this.passbookMaterialId);
+        }
+      },
+      error: (err: any) => {
+        this.savingDirectSale = false;
+        this.showError(err?.error?.message || "Failed to record direct sale");
+      },
+    });
+  }
+
+  deleteDirectSale(sale: any): void {
+    if (!this.canManage || !sale?._id || this.deletingSaleId) return;
+    const confirmed = window.confirm(`Delete sale of ${sale.quantity} ${sale.unitLabel} ${sale.materialName}? Stock wapas add ho jayega.`);
+    if (!confirmed) return;
+
+    this.deletingSaleId = sale._id;
+    this.rawMaterialService.deleteDirectSale(sale._id).subscribe({
+      next: (res: any) => {
+        this.deletingSaleId = null;
+        this.snackBar.open(res?.message || "Sale deleted & stock restored", "Close", { duration: 2500 });
+        this.loadAll();
+        this.loadDirectSales();
+        if (this.passbookMaterialId) {
+          this.loadPassbook(this.passbookMaterialId);
+        }
+      },
+      error: (err: any) => {
+        this.deletingSaleId = null;
+        this.showError(err?.error?.message || "Failed to delete direct sale");
+      },
+    });
+  }
+
+  private getTodayIstDateString(): string {
+    const now = new Date();
+    const ist = new Date(now.getTime() + 5.5 * 60 * 60 * 1000);
+    return ist.toISOString().slice(0, 10);
   }
 
   getDefaultPassbookMaterialId(): string | null {
@@ -641,6 +815,7 @@ export class RawMaterialRegisterComponent implements OnInit {
       acc.inactiveMaterials += material?.active ? 0 : 1;
       acc.totalReceivedQty += Number(material?.receivedQty || 0);
       acc.totalConsumedQty += Number(material?.consumedQty || 0);
+      acc.totalSoldQty += Number(material?.soldQty || 0);
       acc.currentBalanceQty += Number(material?.currentBalanceQty || 0);
       acc.currentBalanceValue += Number(material?.currentBalanceValue || 0);
       return acc;
@@ -650,6 +825,7 @@ export class RawMaterialRegisterComponent implements OnInit {
       inactiveMaterials: 0,
       totalReceivedQty: 0,
       totalConsumedQty: 0,
+      totalSoldQty: 0,
       currentBalanceQty: 0,
       currentBalanceValue: 0,
     });

@@ -6,6 +6,7 @@ const Staff = require("../models/Staff");
 const StaffWorkItem = require("../models/StaffWorkItem");
 const FactoryProduct = require("../models/FactoryProduct");
 const RawMaterialPurchase = require("../models/RawMaterialPurchase");
+const RawMaterialSale = require("../models/RawMaterialSale");
 const ProductVariation = require("../models/ProductVariation");
 const Stock = require("../models/Stock");
 const Shop = require("../models/Shop");
@@ -265,7 +266,7 @@ const validateFactoryProductStock = async ({ req, factoryProduct, unitsCompleted
   const rawMaterialMap = new Map();
   rawMaterials.forEach((m) => rawMaterialMap.set(String(m._id), m));
 
-  const [approvedPurchases, dailyWorks] = await Promise.all([
+  const [approvedPurchases, dailyWorks, directSales] = await Promise.all([
     RawMaterialPurchase.find({
       shop: req.shopId,
       isDeleted: false,
@@ -286,6 +287,13 @@ const validateFactoryProductStock = async ({ req, factoryProduct, unitsCompleted
     })
       .select("factoryProduct unitsCompleted")
       .populate("factoryProduct", "standardMaterialLines")
+      .lean(),
+    RawMaterialSale.find({
+      shop: req.shopId,
+      isDeleted: { $ne: true },
+      rawMaterial: { $in: materialIds },
+    })
+      .select("rawMaterial quantity")
       .lean(),
   ]);
 
@@ -329,6 +337,23 @@ const validateFactoryProductStock = async ({ req, factoryProduct, unitsCompleted
     }
   }
 
+  const directSoldMap = new Map();
+  for (const sale of directSales || []) {
+    const rawMaterialId = sale?.rawMaterial ? String(sale.rawMaterial) : "";
+    if (!requiredMap.has(rawMaterialId)) {
+      continue;
+    }
+    const mat = rawMaterialMap.get(rawMaterialId);
+    const matUnit = `${mat?.unitLabel || "PCS"}`.toUpperCase();
+    const pcsPerPack = Number(mat?.pcsPerPack || 0);
+    const PACK_UNITS = ["BAG", "SET", "PACKET", "PKT", "BOX"];
+    let soldQty = Number(sale?.quantity || 0);
+    if (PACK_UNITS.includes(matUnit) && pcsPerPack > 0) {
+      soldQty = soldQty * pcsPerPack;
+    }
+    directSoldMap.set(rawMaterialId, (directSoldMap.get(rawMaterialId) || 0) + soldQty);
+  }
+
   const PACK_UNITS = ["BAG", "SET", "PACKET", "PKT", "BOX"];
   for (const [rawMaterialId, required] of requiredMap.entries()) {
     const mat = rawMaterialMap.get(rawMaterialId);
@@ -341,9 +366,10 @@ const validateFactoryProductStock = async ({ req, factoryProduct, unitsCompleted
     
     const receivedInPcs = Number(receivedMap.get(rawMaterialId) || 0);
     const consumedQty = Number(consumedMap.get(rawMaterialId) || 0);
+    const directSoldQty = Number(directSoldMap.get(rawMaterialId) || 0);
 
     const totalIncomingInPcs = openingInPcs + receivedInPcs;
-    const availableQtyInPcs = totalIncomingInPcs - consumedQty;
+    const availableQtyInPcs = totalIncomingInPcs - consumedQty - directSoldQty;
 
     // Only enforce stock check if raw material stock has been initialized/purchased
     if (totalIncomingInPcs > 0 && required.requiredQty > availableQtyInPcs + 0.0001) {
@@ -358,21 +384,107 @@ const validateFactoryProductStock = async ({ req, factoryProduct, unitsCompleted
   return null;
 };
 
-const computeFactoryCosts = ({ factoryProduct, unitsCompleted, earnedAmount }) => {
+const roundCost = (val) => Number(Number(val || 0).toFixed(2));
+
+const buildDailyKhorakiMap = async (shopId, dailyWorks = []) => {
+  const resultMap = new Map();
+  const factoryRows = (dailyWorks || []).filter((r) => r?.staff && r?.entryDate);
+  if (!shopId || !factoryRows.length) return resultMap;
+
+  const staffIds = Array.from(new Set(factoryRows.map((r) => String(r.staff?._id || r.staff)).filter(Boolean)));
+  const dates = factoryRows.map((r) => startOfDay(r.entryDate)).filter(Boolean);
+  if (!staffIds.length || !dates.length) return resultMap;
+
+  const minDate = new Date(Math.min(...dates.map((d) => d.getTime())));
+  const maxDate = endOfDay(new Date(Math.max(...dates.map((d) => d.getTime()))));
+
+  const sameDayEntries = await StaffDailyWork.find({
+    shop: shopId,
+    staff: { $in: staffIds },
+    entryDate: { $gte: minDate, $lte: maxDate },
+    isDeleted: false,
+  })
+    .select("staff entryDate isKhorakiIncluded khorakiAmount factoryProduct unitsCompleted attendanceStatus")
+    .lean();
+
+  for (const row of sameDayEntries) {
+    const key = `${String(row.staff)}:${toDateString(row.entryDate)}`;
+    const bucket = resultMap.get(key) || { khorakiDayTotal: 0, khorakiDayUnits: 0, khorakiPerUnit: 0 };
+    if (row.isKhorakiIncluded && Number(row.khorakiAmount || 0) > 0) {
+      bucket.khorakiDayTotal += Number(row.khorakiAmount || 0);
+    }
+    if (row.factoryProduct && `${row.attendanceStatus || ""}` !== "ABSENT" && Number(row.unitsCompleted || 0) > 0) {
+      bucket.khorakiDayUnits += Number(row.unitsCompleted || 0);
+    }
+    bucket.khorakiPerUnit = bucket.khorakiDayUnits > 0
+      ? Number((bucket.khorakiDayTotal / bucket.khorakiDayUnits).toFixed(2))
+      : 0;
+    resultMap.set(key, bucket);
+  }
+
+  return resultMap;
+};
+
+const computeFactoryCosts = ({ factoryProduct, unitsCompleted, earnedAmount, khorakiInfo = null, transportCost = 0 }) => {
   const qty = Number(unitsCompleted || 0);
-  const materialCost = (factoryProduct?.standardMaterialLines || []).reduce((sum, line) => {
-    return sum + (Number(line?.qtyPerUnit || 0) * qty * Number(line?.rate || 0));
-  }, 0);
-  const otherCost = Number(factoryProduct?.standardOtherCost || 0) * qty;
-  const workerCost = Number(earnedAmount || 0);
-  const actualBatchCost = materialCost + workerCost + otherCost;
-  const actualCostPerUnit = qty > 0 ? actualBatchCost / qty : 0;
+  const materialLines = (factoryProduct?.standardMaterialLines || [])
+    .map((line) => {
+      const qtyPerUnit = Number(line?.qtyPerUnit || 0);
+      const rate = Number(line?.rate || 0);
+      return {
+        materialName: `${line?.materialName || line?.rawMaterial?.name || "Material"}`.trim(),
+        qtyPerUnit,
+        unitLabel: `${line?.unitLabel || "PCS"}`.trim(),
+        rate,
+        costPerUnit: roundCost(qtyPerUnit * rate),
+      };
+    })
+    .filter((l) => l.qtyPerUnit > 0);
+
+  const materialCostPerUnit = roundCost(materialLines.reduce((sum, l) => sum + Number(l.costPerUnit || 0), 0));
+  const materialCost = roundCost(materialCostPerUnit * qty);
+  const workerCost = roundCost(Number(earnedAmount || 0));
+  const workerCostPerUnit = qty > 0 ? roundCost(workerCost / qty) : roundCost(Number(factoryProduct?.workerPieceRate || 0));
+
+  const khorakiDayTotal = roundCost(Number(khorakiInfo?.khorakiDayTotal || 0));
+  const khorakiDayUnits = Number(khorakiInfo?.khorakiDayUnits || 0);
+  const khorakiPerUnit = roundCost(Number(khorakiInfo?.khorakiPerUnit || 0));
+  const khorakiBatchCost = roundCost(khorakiPerUnit * qty);
+
+  const standardLabourPerUnit = roundCost(Number(factoryProduct?.standardLabourCost || 0));
+  const overheadPerUnit = roundCost(Number(factoryProduct?.standardOtherCost || 0));
+  const wasteCostPerUnit = roundCost(Number(factoryProduct?.standardWasteValuePerUnit || 0));
+
+  const safeTransportTotal = roundCost(Math.max(0, Number(transportCost || 0)));
+  const transportPerUnit = qty > 0 ? roundCost(safeTransportTotal / qty) : 0;
+
+  const otherCost = roundCost((standardLabourPerUnit + overheadPerUnit + wasteCostPerUnit) * qty);
+  const actualBatchCost = roundCost(materialCost + workerCost + khorakiBatchCost + otherCost + safeTransportTotal);
+  const actualCostPerUnit = qty > 0
+    ? roundCost(actualBatchCost / qty)
+    : roundCost(materialCostPerUnit + workerCostPerUnit + khorakiPerUnit + standardLabourPerUnit + overheadPerUnit + wasteCostPerUnit);
+
   return {
     materialCost,
     otherCost,
     workerCost,
+    khorakiBatchCost,
+    transportTotal: safeTransportTotal,
     actualBatchCost,
     actualCostPerUnit,
+    costBreakdown: {
+      materialCostPerUnit,
+      workerCostPerUnit,
+      khorakiPerUnit,
+      khorakiDayTotal,
+      khorakiDayUnits,
+      standardLabourPerUnit,
+      overheadPerUnit,
+      wasteCostPerUnit,
+      transportPerUnit,
+      totalCostPerUnit: actualCostPerUnit,
+      materialLines,
+    },
   };
 };
 
@@ -594,9 +706,44 @@ exports.getDailyWorks = async (req, res) => {
       }
     }
 
-    const dailyWorks = await populateDailyWorkQuery(
+    const dailyWorksRaw = await populateDailyWorkQuery(
       StaffDailyWork.find(filter).sort({ entryDate: -1, createdAt: -1 }),
     );
+
+    const khorakiMap = await buildDailyKhorakiMap(req.shopId, dailyWorksRaw);
+    const pushedIds = dailyWorksRaw.filter((d) => `${d.stockPushStatus}` === "PUSHED").map((d) => d._id);
+    const pushHistoryByWork = new Map();
+    if (pushedIds.length) {
+      const phRows = await FactoryPushHistory.find({ dailyWork: { $in: pushedIds } })
+        .select("dailyWork transportCost transportNote costBreakdown costPerUnit totalCost")
+        .lean();
+      for (const ph of phRows) {
+        pushHistoryByWork.set(String(ph.dailyWork), ph);
+      }
+    }
+
+    const dailyWorks = dailyWorksRaw.map((doc) => {
+      const obj = typeof doc.toObject === "function" ? doc.toObject() : doc;
+      if (obj.factoryProduct && Number(obj.unitsCompleted || 0) > 0) {
+        const staffId = String(obj.staff?._id || obj.staff || "");
+        const dateKey = toDateString(obj.entryDate);
+        const khorakiInfo = khorakiMap.get(`${staffId}:${dateKey}`) || null;
+        const ph = pushHistoryByWork.get(String(obj._id));
+        const liveCalc = computeFactoryCosts({
+          factoryProduct: obj.factoryProduct,
+          unitsCompleted: Number(obj.unitsCompleted || 0),
+          earnedAmount: Number(obj.earnedAmount || 0),
+          khorakiInfo,
+          transportCost: Number(ph?.transportCost || 0),
+        });
+        obj.costBreakdown = {
+          ...(ph?.costBreakdown?.totalCostPerUnit ? ph.costBreakdown : liveCalc.costBreakdown),
+          transportCost: Number(ph?.transportCost || 0),
+          transportNote: ph?.transportNote || "",
+        };
+      }
+      return obj;
+    });
 
     return res.json({ success: true, dailyWorks });
   } catch (error) {
@@ -939,7 +1086,7 @@ exports.pushDailyWorkToStock = async (req, res) => {
       _id: dailyWork.factoryProduct,
       shop: req.shopId,
       isDeleted: false,
-    }).select("name shopProduct shopModel shopVariation defaultSellingPrice standardMaterialLines standardOtherCost");
+    }).select("name shopProduct shopModel shopVariation defaultSellingPrice workerPieceRate standardMaterialLines standardLabourCost standardOtherCost standardWasteValuePerUnit");
 
     if (!factoryProduct) {
       return res.status(400).json({ success: false, message: "Linked factory product not found" });
@@ -1029,12 +1176,25 @@ exports.pushDailyWorkToStock = async (req, res) => {
       });
     }
 
+    const rawTransportCost = Number(req.body?.transportCost || 0);
+    if (!Number.isFinite(rawTransportCost) || rawTransportCost < 0) {
+      return res.status(400).json({ success: false, message: "Transport cost must be 0 or greater" });
+    }
+    const transportCost = roundCost(rawTransportCost);
+    const transportNote = `${req.body?.transportNote || ""}`.trim();
+
+    const khorakiMap = await buildDailyKhorakiMap(req.shopId, [dailyWork]);
+    const khorakiKey = `${String(dailyWork.staff)}:${toDateString(dailyWork.entryDate)}`;
+    const khorakiInfo = khorakiMap.get(khorakiKey) || null;
+
     const costSnapshot = computeFactoryCosts({
       factoryProduct,
       unitsCompleted: pushQty,
       earnedAmount: Number(dailyWork.unitsCompleted || 0) > 0
         ? (Number(dailyWork.earnedAmount || 0) / Number(dailyWork.unitsCompleted || 1)) * pushQty
         : 0,
+      khorakiInfo,
+      transportCost,
     });
 
     const existingQty = Number(targetVariation.quantity || 0);
@@ -1095,6 +1255,9 @@ exports.pushDailyWorkToStock = async (req, res) => {
       verificationStatus: `${dailyWork.verificationStatus || ""}`.trim().toUpperCase(),
       costPerUnit: Number(costSnapshot.actualCostPerUnit || 0),
       totalCost: Number(costSnapshot.actualBatchCost || 0),
+      transportCost,
+      transportNote,
+      costBreakdown: costSnapshot.costBreakdown,
       sellingPriceSnapshot: Number(targetVariation.sellingPrice || sourceVariation.sellingPrice || factoryProduct.defaultSellingPrice || 0),
       note: `Factory push from ${req.shopId} to ${targetShop.shopCode || targetShop.name}`,
       pushedAt: new Date(),

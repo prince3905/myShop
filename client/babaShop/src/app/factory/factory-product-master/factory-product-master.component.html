@@ -176,6 +176,19 @@
                 <input matInput type="number" min="0" [(ngModel)]="productForm.standardWasteValuePerUnit" name="standardWasteValuePerUnit">
               </mat-form-field>
             </div>
+
+            <div class="inline-fields" style="margin-top: 4px;">
+              <mat-form-field appearance="outline" class="full-width">
+                <mat-label>Overhead / Piece (Bijli, Welding, Paint ₹)</mat-label>
+                <input matInput type="number" min="0" [(ngModel)]="productForm.standardOtherCost" name="standardOtherCost" placeholder="e.g. 50">
+                <mat-icon matPrefix>bolt</mat-icon>
+              </mat-form-field>
+              <mat-form-field appearance="outline" class="full-width">
+                <mat-label>Helper / Extra Labour / Piece (₹)</mat-label>
+                <input matInput type="number" min="0" [(ngModel)]="productForm.standardLabourCost" name="standardLabourCost" placeholder="e.g. 20">
+                <mat-icon matPrefix>engineering</mat-icon>
+              </mat-form-field>
+            </div>
           </div>
 
           <!-- Interactive Bulk Sheet Calculator Tool -->
@@ -342,6 +355,9 @@
               <span class="product-chip waste" *ngIf="product.standardWasteQtyPerUnit">
                 {{ product.standardWasteQtyPerUnit | number: '1.0-2' }} {{ product.standardWasteUnitLabel || 'KG' }} waste
               </span>
+              <span class="product-chip" *ngIf="(product.standardOtherCost || 0) + (product.standardLabourCost || 0) > 0" style="background: #fef3c7; color: #92400e;">
+                Overhead ₹{{ ((product.standardOtherCost || 0) + (product.standardLabourCost || 0)) | number: '1.0-2' }}/{{ product.unitLabel }}
+              </span>
             </div>
 
             <div class="product-shop-link" *ngIf="product.shopProduct?.name">
@@ -388,6 +404,10 @@
             <div class="detail-pill">
               <span>Waste Value</span>
               <strong>₹{{ selectedProduct.standardWasteValuePerUnit | number: '1.2-2' }}</strong>
+            </div>
+            <div class="detail-pill">
+              <span>Overhead + Helper</span>
+              <strong>₹{{ ((selectedProduct.standardOtherCost || 0) + (selectedProduct.standardLabourCost || 0)) | number: '1.2-2' }}</strong>
             </div>
             <div class="detail-pill">
               <span>Selling Price</span>

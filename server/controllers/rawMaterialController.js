@@ -2,6 +2,7 @@ const mongoose = require("mongoose");
 const logger = require("../utils/logger");
 const RawMaterial = require("../models/RawMaterial");
 const RawMaterialPurchase = require("../models/RawMaterialPurchase");
+const RawMaterialSale = require("../models/RawMaterialSale");
 const StaffDailyWork = require("../models/StaffDailyWork");
 const Distributor = require("../models/Distributor");
 const Staff = require("../models/Staff");
@@ -22,6 +23,22 @@ const buildMovementMatch = (req, extra = {}) => {
   };
 };
 
+const toIstSaleDate = (raw) => {
+  if (!raw) {
+    const now = new Date();
+    const ist = new Date(now.getTime() + 5.5 * 60 * 60 * 1000);
+    return new Date(`${ist.toISOString().slice(0, 10)}T00:00:00.000Z`);
+  }
+  const str = `${raw}`.trim();
+  if (/^\d{4}-\d{2}-\d{2}$/.test(str)) {
+    return new Date(`${str}T00:00:00.000Z`);
+  }
+  const d = new Date(raw);
+  if (Number.isNaN(d.getTime())) return null;
+  const ist = new Date(d.getTime() + 5.5 * 60 * 60 * 1000);
+  return new Date(`${ist.toISOString().slice(0, 10)}T00:00:00.000Z`);
+};
+
 const attachStockMetrics = async (req, materials, options = {}) => {
   if (!materials.length) {
     return [];
@@ -29,7 +46,7 @@ const attachStockMetrics = async (req, materials, options = {}) => {
 
   const ids = objectIds(materials);
 
-  const [approvedPurchases, dailyWorks] = await Promise.all([
+  const [approvedPurchases, dailyWorks, directSales] = await Promise.all([
     RawMaterialPurchase.find(
       buildMovementMatch(req, {
         status: "APPROVED",
@@ -46,6 +63,13 @@ const attachStockMetrics = async (req, materials, options = {}) => {
     )
       .select("factoryProduct unitsCompleted")
       .populate("factoryProduct", "standardMaterialLines")
+      .lean(),
+    RawMaterialSale.find(
+      buildMovementMatch(req, {
+        rawMaterial: { $in: ids },
+      }),
+    )
+      .select("rawMaterial quantity costRate totalCost sellRate totalAmount profitAmount")
       .lean(),
   ]);
 
@@ -104,10 +128,28 @@ const attachStockMetrics = async (req, materials, options = {}) => {
     }
   }
 
+  const soldMap = new Map();
+  for (const sale of directSales || []) {
+    const rawMaterialId = sale?.rawMaterial ? String(sale.rawMaterial) : "";
+    if (!rawMaterialId) continue;
+    const existing = soldMap.get(rawMaterialId) || {
+      soldQty: 0,
+      soldCostValue: 0,
+      soldAmount: 0,
+      soldProfit: 0,
+    };
+    existing.soldQty = Number(existing.soldQty || 0) + Number(sale?.quantity || 0);
+    existing.soldCostValue = Number(existing.soldCostValue || 0) + Number(sale?.totalCost || 0);
+    existing.soldAmount = Number(existing.soldAmount || 0) + Number(sale?.totalAmount || 0);
+    existing.soldProfit = Number(existing.soldProfit || 0) + Number(sale?.profitAmount || 0);
+    soldMap.set(rawMaterialId, existing);
+  }
+
   return materials.map((material) => {
     const key = String(material._id);
     const received = receivedMap.get(key) || {};
     const consumed = consumedMap.get(key) || {};
+    const sold = soldMap.get(key) || {};
     const currentRate = Number(material.currentRate || 0);
     const packPrice = Number(material.packPrice || 0);
     const pcsPerPack = Number(material.pcsPerPack || 0);
@@ -116,6 +158,7 @@ const attachStockMetrics = async (req, materials, options = {}) => {
     const openingQty = Number(material.openingQty || 0);
     const receivedQty = Number(received.receivedQty || 0);
     const consumedQty = Number(consumed.consumedQty || 0);
+    const soldQty = Number(sold.soldQty || 0);
 
     let currentBalanceQty = 0;
     let currentBalanceValue = 0;
@@ -124,11 +167,11 @@ const attachStockMetrics = async (req, materials, options = {}) => {
 
     if (isPackUnit) {
       const consumedInPacks = consumedQty / pcsPerPack;
-      currentBalanceQty = openingQty + receivedQty - consumedInPacks;
+      currentBalanceQty = openingQty + receivedQty - consumedInPacks - soldQty;
       const packRate = packPrice > 0 ? packPrice : (currentRate * pcsPerPack);
       currentBalanceValue = currentBalanceQty * packRate;
     } else {
-      currentBalanceQty = openingQty + receivedQty - consumedQty;
+      currentBalanceQty = openingQty + receivedQty - consumedQty - soldQty;
       currentBalanceValue = currentBalanceQty * currentRate;
     }
 
@@ -139,6 +182,10 @@ const attachStockMetrics = async (req, materials, options = {}) => {
       receivedValue: Number(received.receivedValue || 0),
       consumedQty,
       consumedValue: Number(consumed.consumedValue || 0),
+      soldQty,
+      soldCostValue: Number(sold.soldCostValue || 0),
+      soldAmount: Number(sold.soldAmount || 0),
+      soldProfit: Number(sold.soldProfit || 0),
       currentBalanceQty,
       currentBalanceValue,
     };
@@ -309,6 +356,9 @@ exports.getRawMaterialSummary = async (req, res) => {
       acc.totalMaterials += 1;
       acc.totalConsumedQty += Number(item.consumedQty || 0);
       acc.totalConsumedValue += Number(item.consumedValue || 0);
+      acc.totalSoldQty += Number(item.soldQty || 0);
+      acc.totalSoldAmount += Number(item.soldAmount || 0);
+      acc.totalSoldProfit += Number(item.soldProfit || 0);
       acc.currentBalanceQty += Number(item.currentBalanceQty || 0);
       acc.currentBalanceValue += Number(item.currentBalanceValue || 0);
       return acc;
@@ -316,6 +366,9 @@ exports.getRawMaterialSummary = async (req, res) => {
       totalMaterials: 0,
       totalConsumedQty: 0,
       totalConsumedValue: 0,
+      totalSoldQty: 0,
+      totalSoldAmount: 0,
+      totalSoldProfit: 0,
       currentBalanceQty: 0,
       currentBalanceValue: 0,
     });
@@ -328,6 +381,9 @@ exports.getRawMaterialSummary = async (req, res) => {
         inactiveMaterials: Number((summary.totalMaterials || 0) - activeCount || 0),
         totalConsumedQty: Number(summary.totalConsumedQty || 0),
         totalConsumedValue: Number(summary.totalConsumedValue || 0),
+        totalSoldQty: Number(summary.totalSoldQty || 0),
+        totalSoldAmount: Number(summary.totalSoldAmount || 0),
+        totalSoldProfit: Number(summary.totalSoldProfit || 0),
         currentBalanceQty: Number(summary.currentBalanceQty || 0),
         currentBalanceValue: Number(summary.currentBalanceValue || 0),
       },
@@ -391,7 +447,7 @@ exports.getRawMaterialHistory = async (req, res) => {
       materialFilter = material._id;
     }
 
-    const [purchases, dailyWorks] = await Promise.all([
+    const [purchases, dailyWorks, directSales] = await Promise.all([
       RawMaterialPurchase.find({
         ...buildMovementMatch(req),
         "items.rawMaterial": materialFilter,
@@ -412,6 +468,13 @@ exports.getRawMaterialHistory = async (req, res) => {
         .populate("staff", "name phone workType")
         .populate("createdBy", "email role pFname pLname")
         .populate("factoryProduct", "name unitLabel standardWasteQtyPerUnit standardWasteUnitLabel standardWasteValuePerUnit standardMaterialLines")
+        .lean(),
+      RawMaterialSale.find({
+        ...buildMovementMatch(req),
+        rawMaterial: materialFilter,
+      })
+        .sort({ saleDate: -1, createdAt: -1 })
+        .populate("createdBy", "email role pFname pLname")
         .lean(),
     ]);
 
@@ -649,6 +712,45 @@ exports.getRawMaterialHistory = async (req, res) => {
       });
     }
 
+    // 4. Outward entries (Direct Raw Material / Chadra Sales)
+    let totalDirectSoldQty = 0;
+    let totalDirectSoldValue = 0;
+    for (const sale of directSales || []) {
+      const sMatId = `${sale?.rawMaterial || ""}`;
+      if (isAll && !allMaterialsMap.has(sMatId)) continue;
+      if (!isAll && sMatId !== `${material._id}`) continue;
+      const qty = Number(sale.quantity || 0);
+      if (qty <= 0) continue;
+      totalDirectSoldQty += qty;
+      totalDirectSoldValue += Number(sale.totalAmount || 0);
+      const sDate = sale.saleDate || sale.createdAt;
+      ledgerEvents.push({
+        date: sDate,
+        type: "OUTWARD",
+        source: "DIRECT_SALE",
+        refNo: `SALE-${sale.paymentMethod || "CASH"}`,
+        partyOrWorker: sale.customerName || "Direct Customer",
+        description: isAll
+          ? `${sale.materialName} — Direct Sale (${qty} ${sale.unitLabel || "PCS"} @ ₹${Number(sale.sellRate || 0)})`
+          : `Direct Sale @ ₹${Number(sale.sellRate || 0)}/${sale.unitLabel || "PCS"} (Cost ₹${Number(sale.costRate || 0)})`,
+        materialId: sale.rawMaterial,
+        materialName: sale.materialName || "",
+        materialCode: sale.materialCode || "",
+        productName: "Direct Sale",
+        unitsProduced: 0,
+        qtyIn: 0,
+        qtyOut: qty,
+        rate: Number(sale.sellRate || 0),
+        costRate: Number(sale.costRate || 0),
+        totalAmount: Number(sale.totalAmount || 0),
+        profitAmount: Number(sale.profitAmount || 0),
+        wasteQty: 0,
+        unitLabel: sale.unitLabel || material.unitLabel || "PCS",
+        timestamp: new Date(sDate).getTime(),
+        sortOrder: 3,
+      });
+    }
+
     // Sort ascending by date to compute accurate running balance
     ledgerEvents.sort((a, b) => {
       if (a.timestamp !== b.timestamp) return a.timestamp - b.timestamp;
@@ -665,7 +767,7 @@ exports.getRawMaterialHistory = async (req, res) => {
     const ledger = [...ledgerEvents].reverse();
     const currentBalance = Number(runningBal.toFixed(2));
     const totalInward = Number((summary.totalReceivedQty + openingQty).toFixed(2));
-    const totalOutward = Number(usageSummary.totalUsedQty.toFixed(2));
+    const totalOutward = Number((usageSummary.totalUsedQty + totalDirectSoldQty).toFixed(2));
     const effectiveRate = Number(material.currentRate || summary.lastRate || averageRate || 0);
     const stockValue = isAll
       ? Number(Array.from(allMaterialsMap.values()).reduce((sum, m) => sum + (Number(m.currentBalanceQty || 0) * Number(m.currentRate || 0)), 0).toFixed(2))
@@ -686,6 +788,8 @@ exports.getRawMaterialHistory = async (req, res) => {
         stockValue,
         totalPurchasesCount: summary.purchaseCount,
         totalUsagesCount: usageSummary.usageCount,
+        totalDirectSoldQty: Number(totalDirectSoldQty.toFixed(2)),
+        totalDirectSoldValue: Number(totalDirectSoldValue.toFixed(2)),
         wasteQty: usageSummary.totalWasteQty,
         lastRate: summary.lastRate,
         averageRate,
@@ -789,5 +893,193 @@ exports.deleteRawMaterial = async (req, res) => {
   } catch (error) {
     logger.error("Delete Raw Material Error:", error);
     return res.status(500).json({ success: false, message: "Failed to delete raw material" });
+  }
+};
+
+exports.getRawMaterialSales = async (req, res) => {
+  try {
+    if (!req.shopId) {
+      return res.status(400).json({ success: false, message: "Please select a shop first" });
+    }
+
+    const filter = {
+      shop: req.shopId,
+      isDeleted: { $ne: true },
+    };
+
+    if (STAFF_ONLY_FILTER(req)) {
+      filter.createdBy = req.user._id;
+    }
+
+    if (req.query?.rawMaterial && mongoose.Types.ObjectId.isValid(`${req.query.rawMaterial}`)) {
+      filter.rawMaterial = new mongoose.Types.ObjectId(`${req.query.rawMaterial}`);
+    }
+
+    const sales = await RawMaterialSale.find(filter)
+      .sort({ saleDate: -1, createdAt: -1 })
+      .populate("rawMaterial", "name code unitLabel currentRate packPrice pcsPerPack")
+      .populate("createdBy", "email role pFname pLname")
+      .lean();
+
+    const materialIds = Array.from(new Set(sales.map((s) => String(s.rawMaterial?._id || s.rawMaterial)).filter(Boolean)));
+    let currentStockMap = new Map();
+    if (materialIds.length) {
+      const mats = await RawMaterial.find({ _id: { $in: materialIds }, shop: req.shopId, isDeleted: { $ne: true } }).lean();
+      const withMetrics = await attachStockMetrics(req, mats);
+      withMetrics.forEach((m) => currentStockMap.set(String(m._id), Number(m.currentBalanceQty || 0)));
+    }
+
+    const enrichedSales = sales.map((s) => {
+      const matId = String(s.rawMaterial?._id || s.rawMaterial || "");
+      return {
+        ...s,
+        liveCurrentBalanceQty: currentStockMap.has(matId) ? currentStockMap.get(matId) : s.remainingStockSnapshot,
+      };
+    });
+
+    const totals = enrichedSales.reduce((acc, s) => {
+      acc.count += 1;
+      acc.totalQty += Number(s.quantity || 0);
+      acc.totalCost += Number(s.totalCost || 0);
+      acc.totalAmount += Number(s.totalAmount || 0);
+      acc.totalProfit += Number(s.profitAmount || 0);
+      return acc;
+    }, { count: 0, totalQty: 0, totalCost: 0, totalAmount: 0, totalProfit: 0 });
+
+    return res.json({
+      success: true,
+      sales: enrichedSales,
+      totals,
+    });
+  } catch (error) {
+    logger.error("Get Raw Material Sales Error:", error);
+    return res.status(500).json({ success: false, message: "Failed to load direct sales" });
+  }
+};
+
+exports.createRawMaterialSale = async (req, res) => {
+  try {
+    if (!req.shopId) {
+      return res.status(400).json({ success: false, message: "Please select a shop first" });
+    }
+
+    const rawMaterialId = `${req.body?.rawMaterialId || req.body?.rawMaterial || ""}`.trim();
+    if (!mongoose.Types.ObjectId.isValid(rawMaterialId)) {
+      return res.status(400).json({ success: false, message: "Please select a valid raw material" });
+    }
+
+    const material = await RawMaterial.findOne({
+      _id: rawMaterialId,
+      shop: req.shopId,
+      isDeleted: { $ne: true },
+    }).lean();
+
+    if (!material) {
+      return res.status(404).json({ success: false, message: "Raw material not found" });
+    }
+
+    const quantity = Number(req.body?.quantity || 0);
+    if (!Number.isFinite(quantity) || quantity <= 0) {
+      return res.status(400).json({ success: false, message: "Sale quantity must be greater than 0" });
+    }
+
+    const saleDate = toIstSaleDate(req.body?.saleDate);
+    if (!saleDate) {
+      return res.status(400).json({ success: false, message: "Invalid sale date" });
+    }
+
+    const [materialWithMetrics] = await attachStockMetrics(req, [material]);
+    const availableStock = Number(materialWithMetrics?.currentBalanceQty || 0);
+    if (quantity > availableStock + 0.0001) {
+      return res.status(400).json({
+        success: false,
+        message: `${material.name} ka stock kam hai. Available ${Number(availableStock.toFixed(2))} ${material.unitLabel || "PCS"}, aap ${quantity} bech rahe hain.`,
+      });
+    }
+
+    const unitLabel = `${material.unitLabel || "PCS"}`.toUpperCase();
+    const isPackUnit = ["BAG", "SET", "PACKET", "PKT", "BOX"].includes(unitLabel) && Number(material.pcsPerPack || 0) > 0;
+    const defaultCostRate = isPackUnit && Number(material.packPrice || 0) > 0
+      ? Number(material.packPrice)
+      : isPackUnit
+        ? Number(material.currentRate || 0) * Number(material.pcsPerPack || 1)
+        : Number(material.currentRate || 0);
+
+    const costRate = req.body?.costRate !== undefined && req.body?.costRate !== ""
+      ? Number(req.body.costRate)
+      : defaultCostRate;
+    const sellRate = Number(req.body?.sellRate ?? req.body?.rate ?? 0);
+
+    if (!Number.isFinite(costRate) || costRate < 0 || !Number.isFinite(sellRate) || sellRate < 0) {
+      return res.status(400).json({ success: false, message: "Cost price and sell price must be 0 or greater" });
+    }
+
+    const totalCost = Number((quantity * costRate).toFixed(2));
+    const totalAmount = Number((quantity * sellRate).toFixed(2));
+    const profitAmount = Number((totalAmount - totalCost).toFixed(2));
+    const remainingStockSnapshot = Number(Math.max(0, availableStock - quantity).toFixed(2));
+
+    const allowedMethods = ["CASH", "UPI", "ONLINE", "BANK", "CARD", "DUE"];
+    const reqMethod = `${req.body?.paymentMethod || "CASH"}`.trim().toUpperCase();
+    const paymentMethod = allowedMethods.includes(reqMethod) ? reqMethod : "CASH";
+
+    const sale = await RawMaterialSale.create({
+      shop: req.shopId,
+      rawMaterial: material._id,
+      materialName: material.name,
+      materialCode: material.code || "",
+      unitLabel,
+      saleDate,
+      quantity,
+      costRate,
+      totalCost,
+      sellRate,
+      totalAmount,
+      profitAmount,
+      remainingStockSnapshot,
+      paymentMethod,
+      customerName: `${req.body?.customerName || ""}`.trim(),
+      customerPhone: `${req.body?.customerPhone || ""}`.trim(),
+      note: `${req.body?.note || ""}`.trim(),
+      createdBy: req.user._id,
+      updatedBy: req.user._id,
+    });
+
+    return res.status(201).json({
+      success: true,
+      message: `${material.name} direct sale recorded! Stock remaining: ${remainingStockSnapshot} ${unitLabel}`,
+      sale,
+      remainingBalanceQty: remainingStockSnapshot,
+    });
+  } catch (error) {
+    logger.error("Create Raw Material Sale Error:", error);
+    return res.status(500).json({ success: false, message: "Failed to record direct sale" });
+  }
+};
+
+exports.deleteRawMaterialSale = async (req, res) => {
+  try {
+    if (!req.shopId) {
+      return res.status(400).json({ success: false, message: "Please select a shop first" });
+    }
+
+    if (!MANAGER_AND_ABOVE.includes(`${req.user?.role || ""}`)) {
+      return res.status(403).json({ success: false, message: "You do not have permission to delete direct sales" });
+    }
+
+    const sale = await RawMaterialSale.findOneAndUpdate(
+      { _id: req.params.saleId, shop: req.shopId, isDeleted: { $ne: true } },
+      { $set: { isDeleted: true, updatedBy: req.user._id } },
+      { new: true },
+    );
+
+    if (!sale) {
+      return res.status(404).json({ success: false, message: "Direct sale entry not found" });
+    }
+
+    return res.json({ success: true, message: "Direct sale deleted and stock restored" });
+  } catch (error) {
+    logger.error("Delete Raw Material Sale Error:", error);
+    return res.status(500).json({ success: false, message: "Failed to delete direct sale" });
   }
 };

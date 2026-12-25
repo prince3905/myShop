@@ -23,6 +23,8 @@ export class FactoryVerificationComponent implements OnInit {
   pushHistoryRows: any[] = [];
   targetShopOptions: any[] = [];
   selectedTargetShopByRow: Record<string, string> = {};
+  transportCostByRow: Record<string, number> = {};
+  transportNoteByRow: Record<string, string> = {};
   summary = {
     pending: 0,
     approved: 0,
@@ -259,18 +261,28 @@ export class FactoryVerificationComponent implements OnInit {
     const pushQtyLabel = `${row?.verifiedQty || 0} ${row?.unit || "PCS"}`;
     const isCrossShop = !!sourceShopId && targetShopId !== sourceShopId;
 
+    const transportCost = Math.max(0, Number(this.transportCostByRow[row._id] || 0));
+    const transportNote = `${this.transportNoteByRow[row._id] || ""}`.trim();
+    const transportLine = transportCost > 0 ? `\nTransport Charge: ₹${transportCost}` : "";
+
     const confirmMessage = isCrossShop
-      ? `⚠️ DHYAN DEIN: ALAG DUKAN ME PUSH!\n\nFactory Shop: ${this.getShopLabel(sourceShop) !== "-" ? this.getShopLabel(sourceShop) : "Current Factory Shop"}\nTarget Shop: ${targetLabel}\nProduct: ${productName} (${pushQtyLabel})\n\nKya aap sach me doosri dukan (${targetLabel}) me stock push karna chahte hain?`
-      : `Verified qty (${pushQtyLabel}) ko ${targetLabel} me push karna hai?\n\n${productName}`;
+      ? `⚠️ DHYAN DEIN: ALAG DUKAN ME PUSH!\n\nFactory Shop: ${this.getShopLabel(sourceShop) !== "-" ? this.getShopLabel(sourceShop) : "Current Factory Shop"}\nTarget Shop: ${targetLabel}\nProduct: ${productName} (${pushQtyLabel})${transportLine}\n\nKya aap sach me doosri dukan (${targetLabel}) me stock push karna chahte hain?`
+      : `Verified qty (${pushQtyLabel}) ko ${targetLabel} me push karna hai?\n\n${productName}${transportLine}`;
 
     const confirmed = window.confirm(confirmMessage);
     if (!confirmed) {
       return;
     }
     this.actingId = row._id;
-    this.staffDailyWorkService.pushDailyWorkToStock(row._id, { targetShop: targetShopId }).subscribe({
+    this.staffDailyWorkService.pushDailyWorkToStock(row._id, {
+      targetShop: targetShopId,
+      transportCost,
+      transportNote,
+    }).subscribe({
       next: (response) => {
         this.actingId = null;
+        delete this.transportCostByRow[row._id];
+        delete this.transportNoteByRow[row._id];
         this.snackBar.open(response?.message || "Shop stock updated", "Close", { duration: 2500 });
         this.loadRows();
         this.loadPushHistory();
@@ -350,25 +362,90 @@ export class FactoryVerificationComponent implements OnInit {
     const qty = Number(row?.unitsCompleted || 0);
     const pieceRate = Number(row?.factoryProduct?.workerPieceRate || row?.pieceRate || 0);
     const workerPay = Number(row?.earnedAmount ?? (qty * pieceRate));
-
     const fp = row?.factoryProduct || {};
-    const matCostPerUnit = (fp?.standardMaterialLines || []).reduce((sum: number, line: any) => {
-      return sum + (Number(line?.qtyPerUnit || 0) * Number(line?.rate || 0));
-    }, 0);
-    const otherCostPerUnit = Number(fp?.standardOtherCost || 0);
-    const wasteValuePerUnit = Number(fp?.standardWasteValuePerUnit || 0);
+    const cb = row?.costBreakdown || null;
 
-    const costPerPiece = matCostPerUnit + (qty > 0 ? (workerPay / qty) : pieceRate) + otherCostPerUnit + wasteValuePerUnit;
-    const totalBatchCost = qty * costPerPiece;
+    const materialLines = Array.isArray(cb?.materialLines) && cb.materialLines.length
+      ? cb.materialLines
+      : (fp?.standardMaterialLines || [])
+          .map((line: any) => {
+            const q = Number(line?.qtyPerUnit || 0);
+            const r = Number(line?.rate || 0);
+            return {
+              materialName: `${line?.materialName || line?.rawMaterial?.name || "Material"}`.trim(),
+              qtyPerUnit: q,
+              unitLabel: `${line?.unitLabel || "PCS"}`.trim(),
+              rate: r,
+              costPerUnit: Number((q * r).toFixed(2)),
+            };
+          })
+          .filter((l: any) => l.qtyPerUnit > 0);
+
+    const matCostPerUnit = cb?.materialCostPerUnit !== undefined
+      ? Number(cb.materialCostPerUnit)
+      : Number(materialLines.reduce((s: number, l: any) => s + Number(l.costPerUnit || 0), 0).toFixed(2));
+    const workerPayPerUnit = cb?.workerCostPerUnit !== undefined
+      ? Number(cb.workerCostPerUnit)
+      : Number((qty > 0 ? workerPay / qty : pieceRate).toFixed(2));
+
+    const khorakiPerUnit = Number(cb?.khorakiPerUnit || 0);
+    const khorakiDayTotal = Number(cb?.khorakiDayTotal || 0);
+    const khorakiDayUnits = Number(cb?.khorakiDayUnits || 0);
+
+    const standardLabourPerUnit = cb?.standardLabourPerUnit !== undefined
+      ? Number(cb.standardLabourPerUnit)
+      : Number(fp?.standardLabourCost || 0);
+    const overheadPerUnit = cb?.overheadPerUnit !== undefined
+      ? Number(cb.overheadPerUnit)
+      : Number(fp?.standardOtherCost || 0);
+    const wasteValuePerUnit = cb?.wasteCostPerUnit !== undefined
+      ? Number(cb.wasteCostPerUnit)
+      : Number(fp?.standardWasteValuePerUnit || 0);
+
+    const isPushed = `${row?.stockPushStatus || ""}` === "PUSHED";
+    const pushQty = isPushed ? Number(row?.pushedQty || qty) : (Number(row?.verifiedQty || 0) || qty);
+    const transportTotal = isPushed
+      ? Number(cb?.transportCost || 0)
+      : Math.max(0, Number(this.transportCostByRow[row?._id] || 0));
+    const transportPerUnit = isPushed
+      ? Number(cb?.transportPerUnit || 0)
+      : (pushQty > 0 ? Number((transportTotal / pushQty).toFixed(2)) : 0);
+    const transportNote = isPushed
+      ? (cb?.transportNote || "")
+      : `${this.transportNoteByRow[row?._id] || ""}`.trim();
+
+    const costPerPiece = Number((
+      matCostPerUnit +
+      workerPayPerUnit +
+      khorakiPerUnit +
+      standardLabourPerUnit +
+      overheadPerUnit +
+      wasteValuePerUnit +
+      transportPerUnit
+    ).toFixed(2));
+    const totalBatchCost = Number((qty * costPerPiece).toFixed(2));
 
     const sellPricePerPiece = this.getShopSellingPrice(row);
     const totalSellingValue = qty * sellPricePerPiece;
-    const estimatedBatchMargin = totalSellingValue - totalBatchCost;
+    const estimatedBatchMargin = Number((totalSellingValue - totalBatchCost).toFixed(2));
 
     return {
       qty,
+      pushQty,
       pieceRate,
       workerPay,
+      workerPayPerUnit,
+      materialLines,
+      matCostPerUnit,
+      khorakiPerUnit,
+      khorakiDayTotal,
+      khorakiDayUnits,
+      standardLabourPerUnit,
+      overheadPerUnit,
+      wasteValuePerUnit,
+      transportTotal,
+      transportPerUnit,
+      transportNote,
       costPerPiece,
       totalBatchCost,
       sellPricePerPiece,

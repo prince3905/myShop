@@ -66,8 +66,10 @@ exports.allDistributors = async (req, res) => {
           _id: "$distributor",
           totalPurchase: { $sum: { $cond: [{ $eq: ["$type", "purchase"] }, "$amount", 0] } },
           totalPaid: { $sum: { $cond: [{ $eq: ["$type", "payment"] }, "$amount", 0] } },
-          totalDue: { $last: "$balanceAfterTransaction" },
+          totalReturn: { $sum: { $cond: [{ $eq: ["$type", "purchase_return"] }, "$amount", 0] } },
+          totalAdjustment: { $sum: { $cond: [{ $eq: ["$type", "adjustment"] }, "$amount", 0] } },
           openingBalance: { $sum: { $cond: [{ $eq: ["$type", "opening"] }, "$amount", 0] } },
+          purchaseCount: { $sum: { $cond: [{ $eq: ["$type", "purchase"] }, 1, 0] } },
         }
       }
     ]);
@@ -77,16 +79,25 @@ exports.allDistributors = async (req, res) => {
     // Add calculated fields to each distributor
     const enrichedDistributors = distributors.map(d => {
       const ledger = ledgerMap.get(d._id.toString()) || {};
-      const totalPurchase = Number(ledger.totalPurchase || 0) + Number(d.openingBalance || 0);
-      const totalPaid = Number(ledger.totalPaid || 0);
-      const totalDue = Math.max(0, totalPurchase - totalPaid);
+      const ledgerPurchase = Number(ledger.totalPurchase || 0);
+      const opening = Number(ledger.openingBalance || 0) > 0
+        ? Number(ledger.openingBalance || 0)
+        : Number(d.openingBalance || 0);
+      const totalPurchase = Number((ledgerPurchase + opening).toFixed(2));
+      const totalPaid = Number(Number(ledger.totalPaid || 0).toFixed(2));
+      const totalReturn = Number(Number(ledger.totalReturn || 0).toFixed(2));
+      const totalAdjustment = Number(Number(ledger.totalAdjustment || 0).toFixed(2));
+      const computedDue = Number(Math.max(0, totalPurchase + totalAdjustment - totalPaid - totalReturn).toFixed(2));
+      const totalDue = d.currentBalance !== undefined && d.currentBalance !== null
+        ? Number(Math.max(0, Number(d.currentBalance || 0)).toFixed(2))
+        : computedDue;
       return {
         ...d.toObject(),
         totalPurchase,
         totalPaid,
         totalDue,
         walletBalance: 0,
-        purchaseCount: ledgerAgg.filter(l => l._id.toString() === d._id.toString()).length,
+        purchaseCount: Number(ledger.purchaseCount || 0),
       };
     });
 

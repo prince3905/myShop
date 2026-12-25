@@ -92,6 +92,40 @@ const factoryPushHistorySchema = new mongoose.Schema(
       min: 0,
       default: 0,
     },
+    transportCost: {
+      type: Number,
+      min: 0,
+      default: 0,
+    },
+    transportNote: {
+      type: String,
+      trim: true,
+      default: "",
+    },
+    costBreakdown: {
+      materialCostPerUnit: { type: Number, default: 0 },
+      workerCostPerUnit: { type: Number, default: 0 },
+      khorakiPerUnit: { type: Number, default: 0 },
+      khorakiDayTotal: { type: Number, default: 0 },
+      khorakiDayUnits: { type: Number, default: 0 },
+      standardLabourPerUnit: { type: Number, default: 0 },
+      overheadPerUnit: { type: Number, default: 0 },
+      wasteCostPerUnit: { type: Number, default: 0 },
+      transportPerUnit: { type: Number, default: 0 },
+      totalCostPerUnit: { type: Number, default: 0 },
+      materialLines: {
+        type: [
+          {
+            materialName: { type: String, default: "" },
+            qtyPerUnit: { type: Number, default: 0 },
+            unitLabel: { type: String, default: "PCS" },
+            rate: { type: Number, default: 0 },
+            costPerUnit: { type: Number, default: 0 },
+          },
+        ],
+        default: [],
+      },
+    },
     sellingPriceSnapshot: {
       type: Number,
       min: 0,

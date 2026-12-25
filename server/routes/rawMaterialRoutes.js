@@ -15,6 +15,9 @@ router.use(attachShop);
 router.use(requireShopSelectionForWrite);
 
 router.get("/summary", authorizeRoles("SUPER_ADMIN", "ADMIN", "MANAGER", "STAFF"), authorizeFeature("factory.raw_material_master"), rawMaterialController.getRawMaterialSummary);
+router.get("/sales", authorizeRoles("SUPER_ADMIN", "ADMIN", "MANAGER", "STAFF"), authorizeFeature("factory.raw_material_master"), rawMaterialController.getRawMaterialSales);
+router.post("/sales", authorizeRoles("SUPER_ADMIN", "ADMIN", "MANAGER", "STAFF"), authorizeFeature("factory.raw_material_master"), rawMaterialController.createRawMaterialSale);
+router.delete("/sales/:saleId", authorizeRoles("SUPER_ADMIN", "ADMIN", "MANAGER"), authorizeFeature("factory.raw_material_master"), rawMaterialController.deleteRawMaterialSale);
 router.get("/:id/history", authorizeRoles("SUPER_ADMIN", "ADMIN", "MANAGER", "STAFF"), authorizeFeature("factory.raw_material_master"), rawMaterialController.getRawMaterialHistory);
 router.get(
   "/options",

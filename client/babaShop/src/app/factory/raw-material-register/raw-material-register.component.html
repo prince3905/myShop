@@ -4,8 +4,8 @@
     <!-- ── Hero Header ── -->
     <div class="material-hero-bar">
       <div class="hero-text-block">
-        <h2 class="hero-title">{{ activeTab === 'PASSBOOK' ? '📖 चादरा पासबुक & लेजर' : 'Raw Material Master' }}</h2>
-        <p class="hero-sub">{{ activeTab === 'PASSBOOK' ? 'Complete statement of Sheet / Chadra — Kab aaya, Kaha kharch hua aur Bacha Stock' : 'Factory raw material master for item list, unit and last known rate.' }}</p>
+        <h2 class="hero-title">{{ activeTab === 'PASSBOOK' ? '📖 चादरा पासबुक & लेजर' : (activeTab === 'SALES' ? '🛒 Chadra / Direct Material Sale' : 'Raw Material Master') }}</h2>
+        <p class="hero-sub">{{ activeTab === 'PASSBOOK' ? 'Complete statement of Sheet / Chadra — Kab aaya, Kaha kharch hua aur Bacha Stock' : (activeTab === 'SALES' ? 'Direct Chadra ya Raw Material sale — kitna bika, kab bika, cost/sell price aur bacha hua stock.' : 'Factory raw material master for item list, unit and last known rate.') }}</p>
       </div>
       <div class="hero-tab-pills">
         <button type="button" class="tab-pill" [class.active]="activeTab === 'MASTER'" (click)="switchTab('MASTER')">
@@ -16,6 +16,11 @@
           <mat-icon>menu_book</mat-icon>
           <span>📖 चादरा पासबुक</span>
           <span class="pill-badge">Live</span>
+        </button>
+        <button type="button" class="tab-pill sales-pill" [class.active]="activeTab === 'SALES'" (click)="switchTab('SALES')">
+          <mat-icon>point_of_sale</mat-icon>
+          <span>🛒 Direct Sale</span>
+          <span class="pill-badge sales-badge" *ngIf="directSalesTotals?.count">{{ directSalesTotals.count }}</span>
         </button>
       </div>
     </div>
@@ -44,9 +49,9 @@
       <div class="kpi-card used">
         <div class="kpi-icon"><mat-icon>remove_circle</mat-icon></div>
         <div class="kpi-body">
-          <div class="kpi-label">Used Qty</div>
-          <div class="kpi-value">{{ summary.totalConsumedQty || 0 | number: '1.0-0' }}</div>
-          <div class="kpi-meta">in production</div>
+          <div class="kpi-label">Used + Sold</div>
+          <div class="kpi-value">{{ ((summary.totalConsumedQty || 0) + (summary.totalSoldQty || 0)) | number: '1.0-0' }}</div>
+          <div class="kpi-meta">{{ summary.totalSoldQty ? (summary.totalSoldQty + ' direct sold') : 'in production' }}</div>
         </div>
       </div>
       <div class="kpi-card balance">
@@ -249,6 +254,12 @@
                   {{ material.consumedQty | number: '1.0-0' }} PCS
                 </div>
               </div>
+              <div class="balance-item" *ngIf="material.soldQty && material.soldQty > 0">
+                <div class="balance-label">Direct Sold</div>
+                <div class="balance-value sold">
+                  {{ material.soldQty | number: '1.0-2' }} {{ material.unitLabel }}
+                </div>
+              </div>
               <div class="balance-item highlight">
                 <div class="balance-label">Available Balance</div>
                 <div class="balance-value">
@@ -276,6 +287,10 @@
             </div>
 
             <div class="material-footer">
+              <button type="button" mat-stroked-button class="sell-btn" *ngIf="canManage" (click)="openSellForMaterial(material)" title="Sell Chadra / Material directly">
+                <mat-icon>point_of_sale</mat-icon>
+                Sell
+              </button>
               <button type="button" mat-stroked-button class="passbook-btn" (click)="openPassbookForMaterial(material)" title="Open in Chadra Passbook">
                 <mat-icon>menu_book</mat-icon>
                 Passbook
@@ -690,7 +705,7 @@
                 <!-- Particulars -->
                 <td class="col-desc">
                   <div class="cell-desc-title">
-                    <mat-icon class="inline-desc-icon">{{ row.type === 'INWARD' ? 'receipt' : 'build' }}</mat-icon>
+                    <mat-icon class="inline-desc-icon">{{ row.type === 'INWARD' ? 'receipt' : (row.source === 'DIRECT_SALE' ? 'point_of_sale' : 'build') }}</mat-icon>
                     <span>{{ row.description }}</span>
                   </div>
                   <div class="cell-desc-meta" *ngIf="passbookMaterialId === 'ALL' && row.materialName">
@@ -747,6 +762,221 @@
               </tr>
             </tbody>
           </table>
+        </div>
+      </div>
+
+    </ng-container>
+
+    <!-- ── DIRECT / CHADRA SALE TAB CONTENT ── -->
+    <ng-container *ngIf="activeTab === 'SALES'">
+
+      <!-- Summary KPI Strip -->
+      <div class="direct-sale-kpi-row">
+        <div class="ds-kpi-card">
+          <div class="ds-kpi-label">Total Sales / Kitni Baar</div>
+          <div class="ds-kpi-val">{{ directSalesTotals.count || 0 }}</div>
+        </div>
+        <div class="ds-kpi-card">
+          <div class="ds-kpi-label">Kitna Bika (Total Qty)</div>
+          <div class="ds-kpi-val">{{ directSalesTotals.totalQty || 0 | number: '1.0-2' }}</div>
+        </div>
+        <div class="ds-kpi-card">
+          <div class="ds-kpi-label">Total Cost Price</div>
+          <div class="ds-kpi-val muted">₹{{ directSalesTotals.totalCost || 0 | number: '1.0-0' }}</div>
+        </div>
+        <div class="ds-kpi-card">
+          <div class="ds-kpi-label">Total Sell Amount</div>
+          <div class="ds-kpi-val blue">₹{{ directSalesTotals.totalAmount || 0 | number: '1.0-0' }}</div>
+        </div>
+        <div class="ds-kpi-card">
+          <div class="ds-kpi-label">Net Profit (Munafa)</div>
+          <div class="ds-kpi-val" [class.profit-pos]="(directSalesTotals.totalProfit || 0) >= 0" [class.profit-neg]="(directSalesTotals.totalProfit || 0) < 0">
+            {{ (directSalesTotals.totalProfit || 0) >= 0 ? '+' : '' }}₹{{ directSalesTotals.totalProfit || 0 | number: '1.0-0' }}
+          </div>
+        </div>
+      </div>
+
+      <div class="direct-sale-layout">
+        <!-- Compact Sale Entry Form -->
+        <div class="ds-form-card" *ngIf="canManage">
+          <div class="ds-card-header">
+            <div>
+              <h3>🛒 Sell Chadra / Raw Material</h3>
+              <p>Stock automatically kam ho jayega aur hisab yahi save hoga.</p>
+            </div>
+          </div>
+
+          <form #dsForm="ngForm" (ngSubmit)="submitDirectSale(dsForm)" class="ds-form">
+            <mat-form-field appearance="outline" class="full-width">
+              <mat-label>Select Material / Chadra *</mat-label>
+              <mat-select name="saleMaterialId" [(ngModel)]="directSaleForm.rawMaterialId" (selectionChange)="onSaleMaterialChange()" required>
+                <mat-option *ngFor="let mat of allMaterials" [value]="mat._id">
+                  {{ mat.name }} {{ mat.code ? '(' + mat.code + ')' : '' }} — Stock: {{ mat.currentBalanceQty | number: '1.0-2' }} {{ mat.unitLabel }}
+                </mat-option>
+              </mat-select>
+            </mat-form-field>
+
+            <div class="ds-stock-strip" *ngIf="selectedSaleMaterial">
+              <span>Available Stock: <strong>{{ selectedSaleMaterial.currentBalanceQty | number: '1.0-2' }} {{ selectedSaleMaterial.unitLabel }}</strong></span>
+              <span class="ds-after-stock" [class.low]="salePreviewRemainingStock <= 0">
+                Ab Bachega: <strong>{{ salePreviewRemainingStock | number: '1.0-2' }} {{ selectedSaleMaterial.unitLabel }}</strong>
+              </span>
+            </div>
+
+            <div class="ds-two-col">
+              <mat-form-field appearance="outline">
+                <mat-label>Kab Bika (Sale Date) *</mat-label>
+                <input matInput type="date" name="saleDate" [(ngModel)]="directSaleForm.saleDate" required>
+              </mat-form-field>
+
+              <mat-form-field appearance="outline">
+                <mat-label>Kitna Bika ({{ selectedSaleMaterial?.unitLabel || 'PCS' }}) *</mat-label>
+                <input matInput type="number" min="0.01" step="0.01" name="saleQty" [(ngModel)]="directSaleForm.quantity" required>
+              </mat-form-field>
+            </div>
+
+            <div class="ds-two-col">
+              <mat-form-field appearance="outline">
+                <mat-label>Cost Price / {{ selectedSaleMaterial?.unitLabel || 'PCS' }} (₹)</mat-label>
+                <input matInput type="number" min="0" step="0.01" name="costRate" [(ngModel)]="directSaleForm.costRate" required>
+              </mat-form-field>
+
+              <mat-form-field appearance="outline">
+                <mat-label>Sell Price / {{ selectedSaleMaterial?.unitLabel || 'PCS' }} (₹) *</mat-label>
+                <input matInput type="number" min="0" step="0.01" name="sellRate" [(ngModel)]="directSaleForm.sellRate" required>
+              </mat-form-field>
+            </div>
+
+            <div class="ds-preview-box">
+              <div class="ds-prev-item">
+                <span>Total Cost</span>
+                <strong>₹{{ salePreviewTotalCost | number: '1.0-2' }}</strong>
+              </div>
+              <div class="ds-prev-item">
+                <span>Total Sell</span>
+                <strong>₹{{ salePreviewTotalAmount | number: '1.0-2' }}</strong>
+              </div>
+              <div class="ds-prev-item" [class.profit-pos]="salePreviewProfit >= 0" [class.profit-neg]="salePreviewProfit < 0">
+                <span>Profit</span>
+                <strong>{{ salePreviewProfit >= 0 ? '+' : '' }}₹{{ salePreviewProfit | number: '1.0-2' }}</strong>
+              </div>
+            </div>
+
+            <div class="ds-two-col">
+              <mat-form-field appearance="outline">
+                <mat-label>Payment Mode</mat-label>
+                <mat-select name="salePayMethod" [(ngModel)]="directSaleForm.paymentMethod">
+                  <mat-option *ngFor="let pm of salePaymentMethods" [value]="pm">{{ pm }}</mat-option>
+                </mat-select>
+              </mat-form-field>
+
+              <mat-form-field appearance="outline">
+                <mat-label>Customer / Party Name</mat-label>
+                <input matInput name="saleCustomer" [(ngModel)]="directSaleForm.customerName" placeholder="Optional">
+              </mat-form-field>
+            </div>
+
+            <mat-form-field appearance="outline" class="full-width">
+              <mat-label>Note (Optional)</mat-label>
+              <input matInput name="saleNote" [(ngModel)]="directSaleForm.note" placeholder="Kisi remarks ya gadi no...">
+            </mat-form-field>
+
+            <button type="submit" mat-raised-button color="primary" class="ds-submit-btn" [disabled]="savingDirectSale || !selectedSaleMaterial">
+              <mat-icon>check_circle</mat-icon>
+              <span>{{ savingDirectSale ? 'Saving...' : 'Save Sale & Update Stock' }}</span>
+            </button>
+          </form>
+        </div>
+
+        <!-- Direct Sales History Table -->
+        <div class="ds-table-card">
+          <div class="ds-table-header">
+            <div>
+              <h3>Direct Sale Register (Kab, Kitna, Cost, Sell, Bacha Stock)</h3>
+              <p>{{ directSales.length }} sale entry found</p>
+            </div>
+            <mat-form-field appearance="outline" class="ds-filter-field">
+              <mat-label>Filter Material</mat-label>
+              <mat-select [(ngModel)]="directSaleFilterMaterialId" (selectionChange)="loadDirectSales()">
+                <mat-option value="">All Materials</mat-option>
+                <mat-option *ngFor="let mat of allMaterials" [value]="mat._id">{{ mat.name }}</mat-option>
+              </mat-select>
+            </mat-form-field>
+          </div>
+
+          <div class="pb-loading-box" *ngIf="loadingDirectSales">
+            <mat-spinner diameter="26"></mat-spinner>
+            <span>Loading Chadra sales...</span>
+          </div>
+
+          <div class="pb-empty-box" *ngIf="!loadingDirectSales && directSales.length === 0">
+            <mat-icon>point_of_sale</mat-icon>
+            <h3>Koi Direct Sale Entry Nahi Hai</h3>
+            <p>Jab bhi aap koi Chadra ya Raw Material direct becho, left form se save karein — stock & profit yaha dikhega.</p>
+          </div>
+
+          <div class="ds-table-scroll" *ngIf="!loadingDirectSales && directSales.length > 0">
+            <table class="ds-table">
+              <thead>
+                <tr>
+                  <th>Kab Bika</th>
+                  <th>Material</th>
+                  <th class="text-right">Kitna Bika</th>
+                  <th class="text-right">Cost Price</th>
+                  <th class="text-right">Sell Price</th>
+                  <th class="text-right">Profit</th>
+                  <th class="text-right">Stock Ab Bacha</th>
+                  <th>Party / Mode</th>
+                  <th *ngIf="canManage" class="text-center">Action</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr *ngFor="let sale of directSales">
+                  <td>
+                    <div class="ds-date">{{ sale.saleDate | date: 'dd MMM yyyy' }}</div>
+                  </td>
+                  <td>
+                    <div class="ds-mat-name">{{ sale.materialName }}</div>
+                    <div class="ds-mat-sub" *ngIf="sale.materialCode">{{ sale.materialCode }}</div>
+                  </td>
+                  <td class="text-right">
+                    <span class="ds-qty-badge">{{ sale.quantity | number: '1.0-2' }} {{ sale.unitLabel }}</span>
+                  </td>
+                  <td class="text-right">
+                    <div class="ds-amt">₹{{ sale.totalCost | number: '1.0-0' }}</div>
+                    <div class="ds-rate-sub">&#64; ₹{{ sale.costRate | number: '1.0-2' }}</div>
+                  </td>
+                  <td class="text-right">
+                    <div class="ds-amt sell">₹{{ sale.totalAmount | number: '1.0-0' }}</div>
+                    <div class="ds-rate-sub">&#64; ₹{{ sale.sellRate | number: '1.0-2' }}</div>
+                  </td>
+                  <td class="text-right">
+                    <span class="ds-profit-pill" [class.neg]="sale.profitAmount < 0">
+                      {{ sale.profitAmount >= 0 ? '+' : '' }}₹{{ sale.profitAmount | number: '1.0-0' }}
+                    </span>
+                  </td>
+                  <td class="text-right">
+                    <div class="balance-badge">
+                      {{ sale.liveCurrentBalanceQty | number: '1.0-2' }} {{ sale.unitLabel }}
+                    </div>
+                    <div class="ds-rate-sub">After sale: {{ sale.remainingStockSnapshot | number: '1.0-2' }}</div>
+                  </td>
+                  <td>
+                    <div class="ds-party">{{ sale.customerName || 'Walk-in / Direct' }}</div>
+                    <div class="ds-mode-row">
+                      <span class="ds-pay-tag">{{ sale.paymentMethod }}</span>
+                      <span class="ds-note-txt" *ngIf="sale.note">· {{ sale.note }}</span>
+                    </div>
+                  </td>
+                  <td *ngIf="canManage" class="text-center">
+                    <button type="button" mat-icon-button color="warn" [disabled]="deletingSaleId === sale._id" (click)="deleteDirectSale(sale)" title="Delete & restore stock">
+                      <mat-icon>{{ deletingSaleId === sale._id ? 'hourglass_top' : 'delete' }}</mat-icon>
+                    </button>
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
         </div>
       </div>
 

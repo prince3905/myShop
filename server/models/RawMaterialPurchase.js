@@ -42,6 +42,16 @@ const rawMaterialPurchaseItemSchema = new mongoose.Schema(
       required: true,
       min: 0,
     },
+    transportRatePerUnit: {
+      type: Number,
+      default: 0,
+      min: 0,
+    },
+    landedRate: {
+      type: Number,
+      default: 0,
+      min: 0,
+    },
     totalAmount: {
       type: Number,
       default: 0,
@@ -94,6 +104,16 @@ const rawMaterialPurchaseSchema = new mongoose.Schema(
       type: Number,
       default: 0,
       min: 0,
+    },
+    extraCost: {
+      type: Number,
+      default: 0,
+      min: 0,
+    },
+    extraCostNote: {
+      type: String,
+      trim: true,
+      default: "",
     },
     paidAmount: {
       type: Number,

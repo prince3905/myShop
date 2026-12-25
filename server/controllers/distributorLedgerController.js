@@ -95,22 +95,6 @@ exports.createLedger = async (req, res) => {
       shopId: req.shopId,
     });
 
-    if (normalizedReferenceId && normalizedType === "payment" && normalizedReferenceType === "RAW_MATERIAL_PURCHASE") {
-      const rawMaterialPurchase = await RawMaterialPurchase.findOne({
-        _id: normalizedReferenceId,
-        distributor: distributorId,
-        shop: req.shopId,
-        isDeleted: { $ne: true },
-      });
-
-      if (rawMaterialPurchase) {
-        rawMaterialPurchase.paidAmount = Math.max(0, Number(rawMaterialPurchase.paidAmount || 0) + Number(amount || 0));
-        rawMaterialPurchase.dueAmount = Math.max(0, Number(rawMaterialPurchase.subtotal || 0) - Number(rawMaterialPurchase.paidAmount || 0));
-        rawMaterialPurchase.paymentMethod = normalizedPaymentMethod || rawMaterialPurchase.paymentMethod || "CASH";
-        await rawMaterialPurchase.save();
-      }
-    }
-
     res.status(201).json({
       success: true,
       ledger,

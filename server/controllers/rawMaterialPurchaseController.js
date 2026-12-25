@@ -5,6 +5,7 @@ const RawMaterial = require("../models/RawMaterial");
 const RawMaterialPurchase = require("../models/RawMaterialPurchase");
 const { generateInvoiceNo } = require("../utils/invoice.service");
 const { createDistributorLedgerEntry } = require("../utils/distributorLedger.service");
+const { syncDistributorPurchaseSnapshots } = require("../utils/purchaseAccount.service");
 
 const STAFF_ONLY_FILTER = (req) => `${req.user?.role || ""}` === "STAFF";
 const normalizeDate = (value) => {
@@ -105,6 +106,32 @@ const buildNormalizedItems = async (shopId, items = []) => {
   return { error: null, items: itemsWithMaterial, resolvedShopId };
 };
 
+const applyLandedCostAllocation = (items = [], extraCost = 0) => {
+  const safeExtra = Math.max(0, toNumber(extraCost, 0));
+  const totalBaseValue = items.reduce((sum, item) => sum + Number(item?.totalAmount || 0), 0);
+  const totalQty = items.reduce((sum, item) => sum + Number(item?.receivedQty || 0), 0);
+
+  return items.map((item) => {
+    const qty = Number(item?.receivedQty || 0);
+    let allocatedExtra = 0;
+    if (safeExtra > 0 && qty > 0) {
+      if (totalBaseValue > 0) {
+        allocatedExtra = (Number(item.totalAmount || 0) / totalBaseValue) * safeExtra;
+      } else if (totalQty > 0) {
+        allocatedExtra = (qty / totalQty) * safeExtra;
+      }
+    }
+    const transportRatePerUnit = qty > 0 ? Number((allocatedExtra / qty).toFixed(2)) : 0;
+    const baseRate = Number(item?.rate || 0);
+    const landedRate = Number((baseRate + transportRatePerUnit).toFixed(2));
+    return {
+      ...item,
+      transportRatePerUnit,
+      landedRate,
+    };
+  });
+};
+
 const buildQuery = (req) => {
   const query = {
     shop: req.shopId,
@@ -168,6 +195,9 @@ exports.createPurchase = async (req, res) => {
     }
 
     const subtotal = items.reduce((sum, item) => sum + Number(item.totalAmount || 0), 0);
+    const extraCost = Math.max(0, toNumber(req.body?.extraCost, 0));
+    const extraCostNote = `${req.body?.extraCostNote || ""}`.trim();
+    const itemsWithLanded = applyLandedCostAllocation(items, extraCost);
     const paidAmount = Math.max(0, toNumber(req.body?.paidAmount, 0));
     if (paidAmount > subtotal) {
       return res.status(400).json({ success: false, message: "Paid amount cannot be greater than purchase value" });
@@ -183,8 +213,10 @@ exports.createPurchase = async (req, res) => {
       invoiceNo: normalizedInvoiceNo,
       purchaseDate: normalizeDate(req.body?.purchaseDate) || new Date(),
       status: "PENDING_RECEIPT",
-      items,
+      items: itemsWithLanded,
       subtotal,
+      extraCost,
+      extraCostNote,
       paidAmount,
       paymentMethod,
       dueAmount: Math.max(0, subtotal - paidAmount),
@@ -284,6 +316,11 @@ exports.updatePurchase = async (req, res) => {
       return res.status(404).json({ success: false, message: "Distributor not found for selected shop" });
     }
     const subtotal = items.reduce((sum, item) => sum + Number(item.totalAmount || 0), 0);
+    const extraCost = Math.max(0, toNumber(req.body?.extraCost ?? purchase.extraCost, 0));
+    const extraCostNote = req.body?.extraCostNote !== undefined
+      ? `${req.body.extraCostNote || ""}`.trim()
+      : `${purchase.extraCostNote || ""}`.trim();
+    const itemsWithLanded = applyLandedCostAllocation(items, extraCost);
     const paidAmount = Math.max(0, toNumber(req.body?.paidAmount ?? purchase.paidAmount, 0));
     if (paidAmount > subtotal) {
       return res.status(400).json({ success: false, message: "Paid amount cannot be greater than purchase value" });
@@ -295,8 +332,10 @@ exports.updatePurchase = async (req, res) => {
       || purchase.invoiceNo
       || (await generateInvoiceNo({ type: "RAW_MATERIAL_PURCHASE" }));
     purchase.purchaseDate = normalizeDate(req.body?.purchaseDate) || purchase.purchaseDate || new Date();
-    purchase.items = items;
+    purchase.items = itemsWithLanded;
     purchase.subtotal = subtotal;
+    purchase.extraCost = extraCost;
+    purchase.extraCostNote = extraCostNote;
     purchase.paidAmount = paidAmount;
     purchase.paymentMethod = paymentMethod;
     purchase.dueAmount = Math.max(0, subtotal - paidAmount);
@@ -336,24 +375,29 @@ exports.approvePurchase = async (req, res) => {
     }
 
     const approvalTime = new Date();
+    const initialPaidAmount = Number(purchase.paidAmount || 0);
+    const initialPaymentMethod = purchase.paymentMethod || "CASH";
     purchase.status = "APPROVED";
     purchase.approvedAt = approvalTime;
     purchase.approvedBy = req.user._id;
     purchase.updatedBy = req.user._id;
     await purchase.save();
 
-    // Auto-update RawMaterial currentRate and packPrice in Master with latest purchase rate
+    // Auto-update RawMaterial currentRate and packPrice in Master with latest landed purchase rate
     const RawMaterial = require("../models/RawMaterial");
     for (const item of purchase.items || []) {
-      if (item.rawMaterial && item.rate > 0) {
+      const effectiveItemRate = Number(item.landedRate || 0) > 0
+        ? Number(item.landedRate)
+        : Number(item.rate || 0);
+      if (item.rawMaterial && effectiveItemRate > 0) {
         const mat = await RawMaterial.findById(item.rawMaterial);
         if (mat) {
-          let updatedRate = Number(item.rate || 0);
+          let updatedRate = effectiveItemRate;
           let updatedPackPrice = mat.packPrice;
           const unit = `${item.unitLabel || mat.unitLabel || ""}`.toUpperCase();
           if (unit === "BAG" && mat.pcsPerPack > 0) {
-            updatedPackPrice = item.rate;
-            updatedRate = Number((item.rate / mat.pcsPerPack).toFixed(2));
+            updatedPackPrice = effectiveItemRate;
+            updatedRate = Number((effectiveItemRate / mat.pcsPerPack).toFixed(2));
           }
           mat.currentRate = updatedRate;
           if (updatedPackPrice > 0) mat.packPrice = updatedPackPrice;
@@ -374,13 +418,13 @@ exports.approvePurchase = async (req, res) => {
       createdBy: req.user._id,
     });
 
-    if (Number(purchase.paidAmount || 0) > 0) {
+    if (initialPaidAmount > 0) {
       await createDistributorLedgerEntry({
         shop: req.shopId,
         distributor: purchase.distributor,
         type: "payment",
-        amount: Number(purchase.paidAmount || 0),
-        paymentMethod: purchase.paymentMethod || "CASH",
+        amount: initialPaidAmount,
+        paymentMethod: initialPaymentMethod,
         referenceId: purchase._id,
         note: `Raw Material Purchase Payment ${purchase.invoiceNo || ""}`.trim(),
         transactionDate: approvalTime,
@@ -440,11 +484,15 @@ exports.addPayment = async (req, res) => {
       createdBy: req.user._id,
     });
 
-    purchase.paidAmount = Math.max(0, Number(purchase.paidAmount || 0) + amount);
-    purchase.dueAmount = Math.max(0, Number(purchase.subtotal || 0) - Number(purchase.paidAmount || 0));
-    purchase.paymentMethod = paymentMethod;
-    purchase.updatedBy = req.user._id;
-    await purchase.save();
+    await syncDistributorPurchaseSnapshots({
+      distributorId: purchase.distributor,
+      shopId: req.shopId,
+    });
+
+    await RawMaterialPurchase.updateOne(
+      { _id: purchase._id },
+      { $set: { updatedBy: req.user._id } },
+    );
 
     return res.json({ success: true, message: "Payment added successfully" });
   } catch (error) {

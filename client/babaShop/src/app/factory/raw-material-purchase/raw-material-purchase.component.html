@@ -128,9 +128,22 @@
             </mat-form-field>
 
             <div class="subtotal-preview">
-              <div class="subtotal-label">Subtotal</div>
+              <div class="subtotal-label">Bill Subtotal</div>
               <div class="subtotal-value">₹{{ subtotalPreview | number: '1.2-2' }}</div>
             </div>
+          </div>
+
+          <div class="inline-fields" style="background: #fffbeb; border: 1px solid #fde68a; border-radius: 10px; padding: 10px 10px 2px; margin-bottom: 10px;">
+            <mat-form-field appearance="outline" class="full-width">
+              <mat-label>Transport / Loading Extra (₹)</mat-label>
+              <input matInput type="number" min="0" [(ngModel)]="purchaseForm.extraCost" name="extraCost" placeholder="Gadi bhaada / unloading">
+              <mat-icon matPrefix>local_shipping</mat-icon>
+            </mat-form-field>
+
+            <mat-form-field appearance="outline" class="full-width">
+              <mat-label>Extra Cost Note</mat-label>
+              <input matInput [(ngModel)]="purchaseForm.extraCostNote" name="extraCostNote" placeholder="e.g. Tempo + Labour">
+            </mat-form-field>
           </div>
 
           <!-- Material Lines -->
@@ -191,6 +204,10 @@
                     <div class="line-total-label">Total</div>
                     <div class="line-total-value">₹{{ ((item.quantity || 0) * (item.rate || 0)) | number: '1.2-2' }}</div>
                   </div>
+                </div>
+
+                <div *ngIf="(purchaseForm.extraCost || 0) > 0 && (item.quantity || 0) > 0" style="font-size: 12px; color: #92400e; background: #fef3c7; border-radius: 6px; padding: 5px 10px; margin-bottom: 8px; font-weight: 600;">
+                  Landed Rate Preview: Bill ₹{{ item.rate || 0 | number: '1.2-2' }} + Transport ₹{{ getItemTransportSharePerUnit(item) | number: '1.2-2' }} = <strong>₹{{ getItemLandedRatePreview(item) | number: '1.2-2' }}</strong> / unit
                 </div>
 
                 <mat-form-field appearance="outline" class="full-width">
@@ -295,6 +312,9 @@
             <div class="invoice-row">
               <span class="invoice-label">Invoice:</span>
               <span class="invoice-value">{{ purchase.invoiceNo || ('RM-' + (purchase._id | slice:-6)) }}</span>
+              <span *ngIf="purchase.extraCost > 0" style="margin-left: auto; background: #fef3c7; color: #92400e; font-size: 11px; font-weight: 700; padding: 2px 8px; border-radius: 999px;">
+                🚚 +₹{{ purchase.extraCost | number: '1.0-2' }} {{ purchase.extraCostNote || 'Transport/Loading' }}
+              </span>
             </div>
 
             <div class="amount-grid">
@@ -328,7 +348,12 @@
                     {{ item.orderedQty | number: '1.0-2' }} {{ item.unitLabel }}
                     <span *ngIf="getItemPcs(item)" style="font-size:0.78rem; color:#0284c7; font-weight:600;">({{ getItemPcs(item) }} Pcs)</span>
                   </span>
-                  <span class="item-rate">× ₹{{ item.rate | number: '1.0-0' }}</span>
+                  <span class="item-rate">
+                    × ₹{{ item.rate | number: '1.0-2' }}
+                    <span *ngIf="item.transportRatePerUnit > 0" style="display:block; font-size:10.5px; color:#b45309; font-weight:700;">
+                      +₹{{ item.transportRatePerUnit | number: '1.2-2' }} freight = ₹{{ item.landedRate | number: '1.2-2' }} landed
+                    </span>
+                  </span>
                 </div>
               </div>
             </div>

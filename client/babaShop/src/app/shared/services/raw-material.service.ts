@@ -43,6 +43,19 @@ export class RawMaterialService {
     return this.http.get(`${this.baseURL}/api/raw-materials/${id}/history`);
   }
 
+  getDirectSales(params?: { rawMaterial?: string }): Observable<any> {
+    const query = params?.rawMaterial ? `?rawMaterial=${encodeURIComponent(params.rawMaterial)}` : '';
+    return this.http.get(`${this.baseURL}/api/raw-materials/sales${query}`);
+  }
+
+  createDirectSale(payload: any): Observable<any> {
+    return this.http.post(`${this.baseURL}/api/raw-materials/sales`, payload);
+  }
+
+  deleteDirectSale(saleId: string): Observable<any> {
+    return this.http.delete(`${this.baseURL}/api/raw-materials/sales/${saleId}`);
+  }
+
   createMaterial(payload: any): Observable<any> {
     return this.http.post(`${this.baseURL}/api/raw-materials`, payload);
   }
