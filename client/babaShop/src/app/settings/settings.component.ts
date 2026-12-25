@@ -213,16 +213,16 @@ export class SettingsComponent implements OnInit {
 
   get apkDownloadUrl(): string {
     const base = this.activeApiURL ? this.activeApiURL.replace(/\/+$/, '') : '';
-    return `${base}/api/download/apk?v=2.1`;
+    return `${base}/api/download/apk?v=2.2`;
   }
 
   get apkMirrorUrl(): string {
     const base = this.activeApiURL ? this.activeApiURL.replace(/\/+$/, '') : '';
-    return `${base}/downloads/BabaShop-v2.1.apk`;
+    return `${base}/downloads/BabaShop-latest.apk?v=2.2`;
   }
 
   downloadApk(): void {
-    this.snackBar.open("Downloading BabaShop v2.1 APK...", "OK", { duration: 3000 });
+    this.snackBar.open("Downloading BabaShop v2.2 Latest APK...", "OK", { duration: 3000 });
   }
 
   getAuditIcon(action: string): string {

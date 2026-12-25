@@ -167,18 +167,18 @@ const clientDistPath = resolveClientDistPath();
 
 // APK Download Route (Must be before /api 404 handler!)
 const handleApkDownload = (req, res) => {
-  const downloadFileName = "BabaShop-v2.1.apk";
+  const downloadFileName = "BabaShop-latest.apk";
   const candidates = [
-    path.join(__dirname, "public", "downloads", "BabaShop-v2.1.apk"),
     path.join(__dirname, "public", "downloads", "BabaShop-latest.apk"),
-    path.join(__dirname, "public", "assets", "downloads", "BabaShop-v2.1.apk"),
+    path.join(__dirname, "public", "downloads", "BabaShop-v2.1.apk"),
     path.join(__dirname, "public", "assets", "downloads", "BabaShop-latest.apk"),
-    path.join(clientDistPath, "assets", "downloads", "BabaShop-v2.1.apk"),
+    path.join(__dirname, "public", "assets", "downloads", "BabaShop-v2.1.apk"),
     path.join(clientDistPath, "assets", "downloads", "BabaShop-latest.apk"),
-    path.join(__dirname, "..", "client", "babaShop", "src", "assets", "downloads", "BabaShop-v2.1.apk"),
+    path.join(clientDistPath, "assets", "downloads", "BabaShop-v2.1.apk"),
     path.join(__dirname, "..", "client", "babaShop", "src", "assets", "downloads", "BabaShop-latest.apk"),
-    path.join(__dirname, "..", "BabaShop-v2.1.apk"),
+    path.join(__dirname, "..", "client", "babaShop", "src", "assets", "downloads", "BabaShop-v2.1.apk"),
     path.join(__dirname, "..", "BabaShop-latest.apk"),
+    path.join(__dirname, "..", "BabaShop-v2.1.apk"),
   ];
 
   for (const p of candidates) {

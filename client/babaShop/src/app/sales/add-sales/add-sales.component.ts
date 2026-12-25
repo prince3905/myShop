@@ -103,6 +103,10 @@ export class AddSalesComponent implements OnInit, AfterViewInit, OnDestroy {
     return role === "ADMIN" || role === "SUPER_ADMIN";  
   }
 
+  get canOverrideBelowMinPrice(): boolean {
+    return this.canBackdateSale;
+  }
+
   get minDate(): Date {
     const d = new Date();
     d.setDate(d.getDate() - 30);
@@ -227,12 +231,15 @@ export class AddSalesComponent implements OnInit, AfterViewInit, OnDestroy {
       }
       this.Display_items[existingIndex].quantity += 1;
     } else {
+      const rate = Number(variation.sellingPrice || variation.costPrice || 0);
       const newItem = {
         itemName: variation.product?.name || "Unknown Product",
         category: "",
         brand: "",
         quantity: 1,
-        purchasePrice: Number(variation.sellingPrice || variation.costPrice || 0),
+        purchasePrice: rate,
+        sellingPrice: rate,
+        basePrice: rate,
         model: variation.model?.name || "",
         size: variation.attributes?.size || "",
         color: variation.attributes?.color || "",
@@ -268,7 +275,9 @@ export class AddSalesComponent implements OnInit, AfterViewInit, OnDestroy {
         this.description = sale.description || "";
         const items = (sale.items || []).map((it: any) => ({
           ...it,
-          purchasePrice: it.sellingPrice ?? it.purchasePrice
+          purchasePrice: it.sellingPrice ?? it.purchasePrice,
+          sellingPrice: it.sellingPrice ?? it.purchasePrice,
+          basePrice: Number(it.catalogPrice ?? it.sellingPrice ?? it.purchasePrice ?? 0),
         }));
         this.Display_items = items;
         this.paidAmount = sale.paidAmount || 0;
@@ -922,13 +931,26 @@ export class AddSalesComponent implements OnInit, AfterViewInit, OnDestroy {
       return false;
     }
 
+    const baseRate = Number(this.currentSelectedVariation?.sellingPrice || this.purchasePrice || 0);
+    let safeRate = Math.max(0, Number(this.purchasePrice ?? baseRate));
+    if (!this.canOverrideBelowMinPrice && baseRate > 0) {
+      const minAllowed = Number((baseRate * 0.9).toFixed(2));
+      if (safeRate < minAllowed) {
+        safeRate = minAllowed;
+        this.purchasePrice = minAllowed;
+        this.snackBar.open(`Staff max 10% discount allowed (Min ₹${minAllowed})`, "Close", { duration: 2400 });
+      }
+    }
+
     let customerSales = this.Sales_added[this.customerName];
     const itemRow = {
       itemName: this.itemName,
       category: this.selectedCategory,
       brand: this.selectedBrand,
       quantity: Number(this.quantity || 0),
-      purchasePrice: Number(this.purchasePrice || 0),
+      purchasePrice: safeRate,
+      sellingPrice: safeRate,
+      basePrice: baseRate,
       model: this.model,
       size: this.size,
       color: this.color,
@@ -1008,6 +1030,42 @@ export class AddSalesComponent implements OnInit, AfterViewInit, OnDestroy {
 
     item.quantity = nextQty;
     this.rebuildSalesStateFromDisplayItems();
+  }
+
+  changeCartItemPrice(index: number, rawValue: any): void {
+    const item = this.Display_items?.[index];
+    if (!item) return;
+
+    const prevNet = this.getNetTotal();
+    const prevPaid = Number(this.paidAmount || 0);
+    const wasFullPaid = !this.useSplitPayment && this.paymentMethod !== "CREDIT" && prevPaid > 0 && Math.abs(prevPaid - (prevNet - Number(this.walletUsedAmount || 0))) < 0.05;
+
+    let nextPrice = Math.max(0, Number(rawValue || 0));
+    if (!Number.isFinite(nextPrice)) nextPrice = 0;
+
+    const baseRate = Number(item?.basePrice || 0);
+    if (!this.canOverrideBelowMinPrice && baseRate > 0) {
+      const minAllowed = Number((baseRate * 0.9).toFixed(2));
+      if (nextPrice > 0 && nextPrice < minAllowed) {
+        nextPrice = minAllowed;
+        this.snackBar.open(`Staff max 10% discount allowed (Min ₹${minAllowed})`, "Close", { duration: 2200 });
+      }
+    }
+
+    item.purchasePrice = nextPrice;
+    item.sellingPrice = nextPrice;
+    this.rebuildSalesStateFromDisplayItems();
+
+    if (wasFullPaid) {
+      this.paidAmount = Math.max(0, Number((this.getNetTotal() - Number(this.walletUsedAmount || 0)).toFixed(2)));
+      this.onPaidAmountChange();
+    }
+  }
+
+  resetCartItemPrice(index: number): void {
+    const item = this.Display_items?.[index];
+    if (!item || !Number(item?.basePrice || 0)) return;
+    this.changeCartItemPrice(index, Number(item.basePrice));
   }
 
   calculateTotals() {
@@ -1165,27 +1223,30 @@ export class AddSalesComponent implements OnInit, AfterViewInit, OnDestroy {
       finalPaidAmount = totalSplitAmount;
     }
 
-    const itemTotal = (this.Display_items || []).reduce((sum: number, it: any) => sum + (Number(it?.quantity || 0) * Number(it?.sellingPrice || it?.purchasePrice || 0)), 0);
+    const itemTotal = (this.Display_items || []).reduce((sum: number, it: any) => sum + (Number(it?.quantity || 0) * Number(it?.purchasePrice ?? it?.sellingPrice ?? 0)), 0);
     this.final_Sales_data = {
       customerName: customerName,
       customer: this.selectedCustomerId || null,
       customerPhone: this.customerPhone || "",
       customerAddress: this.customerAddress || "",
-      items: (this.Display_items || []).map((it: any) => ({
-        itemName: it?.itemName,
-        category: it?.category || null,
-        brand: it?.brand || null,
-        quantity: Number(it?.quantity || 0),
-        purchasePrice: Number(it?.purchasePrice || 0),
-        sellingPrice: Number(it?.sellingPrice || it?.purchasePrice || 0),
-        model: it?.model || "",
-        size: it?.size || "",
-        variations: it?.variations || it?.variationSku || null,
-        variationId: it?.variationId || null,
-        variationSku: it?.variationSku || it?.variations || null,
-        productId: it?.productId || null,
-        modelId: it?.modelId || null,
-      })),
+      items: (this.Display_items || []).map((it: any) => {
+        const effectiveRate = Number(it?.purchasePrice ?? it?.sellingPrice ?? 0);
+        return {
+          itemName: it?.itemName,
+          category: it?.category || null,
+          brand: it?.brand || null,
+          quantity: Number(it?.quantity || 0),
+          purchasePrice: effectiveRate,
+          sellingPrice: effectiveRate,
+          model: it?.model || "",
+          size: it?.size || "",
+          variations: it?.variations || it?.variationSku || null,
+          variationId: it?.variationId || null,
+          variationSku: it?.variationSku || it?.variations || null,
+          productId: it?.productId || null,
+          modelId: it?.modelId || null,
+        };
+      }),
       itemTotal,
       billDiscount: Number(this.billDiscount || 0),
       paidAmount: Number(finalPaidAmount || 0),

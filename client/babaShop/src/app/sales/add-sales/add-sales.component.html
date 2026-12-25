@@ -170,14 +170,17 @@
             </mat-form-field>
 
             <mat-form-field appearance="outline" class="price-field">
-              <mat-label>Price</mat-label>
+              <mat-label>Rate (₹)</mat-label>
               <input
                 type="number"
                 matInput
+                min="0"
                 name="purchasePrice"
                 [(ngModel)]="purchasePrice"
-                readonly
               />
+              <mat-hint *ngIf="currentSelectedVariation?.sellingPrice > 0" class="base-rate-hint">
+                Base ₹{{ currentSelectedVariation.sellingPrice | number:'1.0-0' }}
+              </mat-hint>
             </mat-form-field>
 
             <button mat-raised-button color="primary" type="button" class="add-line-button" (click)="onSubmit()">
@@ -271,8 +274,37 @@
                 </div>
 
                 <div class="cart-line-bottom">
-                  <div class="cart-rate">{{ item?.quantity }} x {{ item?.purchasePrice | currency:'INR':'symbol':'1.0-0' }}</div>
+                  <div class="cart-rate-group">
+                    <label class="cart-rate-editor" [class.is-above]="item?.basePrice > 0 && item?.purchasePrice > item?.basePrice" [class.is-below]="item?.basePrice > 0 && item?.purchasePrice < item?.basePrice">
+                      <span class="cart-rate-prefix">₹</span>
+                      <input
+                        type="number"
+                        min="0"
+                        class="cart-rate-input"
+                        [ngModel]="item?.purchasePrice"
+                        (ngModelChange)="changeCartItemPrice(i, $event)"
+                        [title]="item?.basePrice ? ('Base rate: ₹' + item.basePrice) : 'Edit selling rate'"
+                      />
+                    </label>
+                    <span class="cart-rate-mult">× {{ item?.quantity }}</span>
+                    <button
+                      *ngIf="item?.basePrice > 0 && item?.purchasePrice !== item?.basePrice"
+                      type="button"
+                      class="cart-rate-reset"
+                      (click)="resetCartItemPrice(i)"
+                      [title]="'Reset to base ₹' + item.basePrice">
+                      <mat-icon>restart_alt</mat-icon>
+                    </button>
+                  </div>
                   <div class="cart-total">{{ getLineTotal(item) | currency:'INR':'symbol':'1.0-0' }}</div>
+                </div>
+                <div class="cart-rate-meta-row" *ngIf="item?.basePrice > 0 && item?.purchasePrice !== item?.basePrice">
+                  <span class="cart-rate-diff above" *ngIf="item?.purchasePrice > item?.basePrice">
+                    +₹{{ (item.purchasePrice - item.basePrice) | number:'1.0-2' }} over base (₹{{ item.basePrice | number:'1.0-0' }})
+                  </span>
+                  <span class="cart-rate-diff below" *ngIf="item?.purchasePrice < item?.basePrice">
+                    -₹{{ (item.basePrice - item.purchasePrice) | number:'1.0-2' }} below base (₹{{ item.basePrice | number:'1.0-0' }})
+                  </span>
                 </div>
               </div>
             </div>
